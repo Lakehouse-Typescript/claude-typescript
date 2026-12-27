@@ -1,0 +1,349 @@
+#!/usr/bin/env node
+import { parseArgs } from 'node:util'
+import { createInterface } from 'node:readline/promises'
+import { readFileSync } from 'node:fs'
+import { stdin, stdout, stderr } from 'node:process'
+import {
+  createSession,
+  listSessions,
+  modes,
+  toolNames,
+  type PermissionMode,
+  type ToolName,
+  type Options,
+  type QueryEvent,
+  type Approval,
+} from './index.js'
+
+const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+const help = `claude-ts ${version}   ·   coding with Claude in your terminal
+
+Usage
+  claude-ts [options] [prompt]
+  claude-ts -p "Explain the parser"
+  git diff | claude-ts -p "Review this change"
+  claude-ts --sessions
+
+Conversation
+  -p, --print                     Run once and exit
+  -c, --continue                  Continue the latest session in this directory
+  -r, --resume <uuid>             Resume a saved session
+      --fork-session              Keep the original and continue with a new ID
+      --session-id <uuid>         Set the ID for a new session
+      --sessions                  List saved conversations
+      --no-session-persistence    Keep this conversation in memory
+      --model <id>                sonnet, opus, haiku, fable, full ID, or ollama/<model>
+      --max-turns <n>             Model calls per prompt (default 20)
+      --max-output-tokens <n>     Output budget per model call (default 8192)
+      --output-format <format>    text, json, or stream-json
+      --input-format <format>     text or stream-json (one user record per line)
+      --json-schema <json>        Validate a structured object response
+      --system-prompt <text>      Replace the built-in instructions
+      --append-system-prompt <s>  Add instructions
+      --bare                      Skip project instructions
+      --cwd <path>                Work in this directory
+
+Permissions
+      --permission-mode <mode>    default, manual, plan, acceptEdits, dontAsk
+      --tools <list>              Expose comma-separated tools ("" for none)
+      --require-tool <name>       Require a successful call before accepting the answer
+      --allowedTools <list>       Preapprove listed tools
+      --disallowedTools <list>    Remove listed tools, overriding approvals
+
+Tools   Read, Glob, Grep, Write, Edit, Bash
+Default permissions ask before writes and commands. Print mode declines prompts.
+Bash runs with your operating system permissions. Use it only in trusted projects.
+
+  -h, --help                      Show help
+  -v, --version                   Show version
+
+Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN to connect.`
+const string = { type: 'string' } as const
+const boolean = { type: 'boolean' } as const
+const list = { ...string, multiple: true } as const
+function parse() {
+  return parseArgs({
+    allowPositionals: true,
+    options: {
+      print: { ...boolean, short: 'p' },
+      version: { ...boolean, short: 'v' },
+      help: { ...boolean, short: 'h' },
+      continue: { ...boolean, short: 'c' },
+      resume: { ...string, short: 'r' },
+      sessions: boolean,
+      'session-id': string,
+      'fork-session': boolean,
+      'no-session-persistence': boolean,
+      'max-turns': string,
+      'max-output-tokens': string,
+      'permission-mode': string,
+      'output-format': string,
+      'input-format': string,
+      'json-schema': string,
+      'system-prompt': string,
+      'append-system-prompt': string,
+      bare: boolean,
+      model: string,
+      cwd: string,
+      tools: list,
+      'require-tool': string,
+      allowedTools: list,
+      disallowedTools: list,
+      'allowed-tools': list,
+      'disallowed-tools': list,
+    },
+  })
+}
+function names(...args: (string[] | undefined)[]): ToolName[] | undefined {
+  if (args.every((a) => !a)) return
+  return args
+    .flat()
+    .flatMap((value) => value?.split(/[,\s]+/).filter(Boolean) ?? [])
+    .map((name) => {
+      const tool = toolNames.find((t) => t.toLowerCase() === name.toLowerCase())
+      if (!tool) throw new Error(`Unknown tool ${name}. Choose from ${toolNames.join(', ')}.`)
+      return tool
+    })
+}
+const clean = (value: string) =>
+  value.replace(
+    /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  )
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const json = (record: unknown) => console.log(JSON.stringify(record))
+let format = 'text'
+let active: AbortController | undefined
+const stop = () => active?.abort(new Error('Interrupted'))
+function failure(error: unknown) {
+  const result = message(error)
+  if (format === 'text') stderr.write(`Error: ${clean(result)}\n`)
+  else json({ type: 'result', subtype: 'error', is_error: true, result })
+  process.exitCode = active?.signal.aborted || result === 'Interrupted' ? 130 : 1
+}
+
+async function sessions(options: Options) {
+  const saved = await listSessions(options.cwd, options.storage)
+  if (format !== 'text') return json(saved)
+  if (!saved.length) console.log('No saved conversations in this directory.')
+  for (const item of saved)
+    console.log(`${item.sessionId}  ${item.updatedAt.slice(0, 16)}  ${clean(item.title)}`)
+}
+
+async function print(options: Options, prompt: string, input: string) {
+  const session = await createSession(options)
+  process.on('SIGINT', () => {
+    if (active) stop()
+    else process.exit(130)
+  })
+  async function send(text: string) {
+    active = new AbortController()
+    const result = await session.send(text, {
+      signal: active.signal,
+      onEvent: (event) => {
+        if (format === 'stream-json') json(event)
+      },
+    })
+    if (format === 'json') json(result)
+    if (format === 'text') {
+      if (result.is_error) stderr.write(clean(result.result) + '\n')
+      else console.log(stdout.isTTY ? clean(result.result) : result.result)
+      if (result.permission_denials.length) stderr.write(`Denied: ${result.permission_denials.join(', ')}\n`)
+    }
+    if (result.is_error) process.exitCode = 1
+    active = undefined
+  }
+  if (input === 'stream-json') {
+    if (prompt) throw new Error('Provide user messages on stdin with --input-format stream-json')
+    let count = 0
+    const lines = createInterface({ input: stdin, crlfDelay: Infinity })
+    try {
+      for await (const line of lines) {
+        if (!line.trim()) continue
+        if (line.length > 2_000_000) throw new Error('User record exceeds 2 million characters')
+        const record = JSON.parse(line)
+        const content = record?.message?.content
+        if (
+          record?.type !== 'user' ||
+          (record.message?.role && record.message.role !== 'user') ||
+          typeof content !== 'string'
+        )
+          throw new Error('Expected a user record with string message.content')
+        await send(content)
+        count++
+        if (process.exitCode) break
+      }
+    } finally {
+      lines.close()
+      stdin.pause()
+    }
+    if (!count) throw new Error('Provide at least one user record')
+  } else {
+    let piped = ''
+    if (!stdin.isTTY) {
+      stdin.setEncoding('utf8')
+      for await (const chunk of stdin) {
+        piped += chunk
+        if (piped.length > 2_000_000) throw new Error('Standard input exceeds 2 million characters')
+      }
+    }
+    await send([piped.trimEnd(), prompt].filter(Boolean).join('\n\n'))
+  }
+}
+
+async function interactive(options: Options, prompt: string) {
+  const term = createInterface({ input: stdin, output: stdout, historySize: 250 })
+  const color = stdout.isTTY && !process.env.NO_COLOR
+  const accent = (text: string) => (color ? `\x1b[38;5;173m${text}\x1b[0m` : text)
+  const dim = (text: string) => (color ? `\x1b[2m${text}\x1b[0m` : text)
+  const lifetime = new AbortController()
+  term.on('close', () => {
+    lifetime.abort()
+    stop()
+  })
+  term.on('SIGINT', () => {
+    if (active) stop()
+    else term.close()
+  })
+  process.on('SIGINT', () => (active ? stop() : term.close()))
+  let writing = false
+  const newline = () => {
+    if (writing) stdout.write('\n')
+    writing = false
+  }
+  const approve = async (request: Approval) => {
+    newline()
+    const preview = request.tool === 'Bash' ? request.command : request.diff
+    console.log(clean(preview))
+    const question = request.tool === 'Bash' ? 'Run this command on your machine?' : 'Apply this change?'
+    const answer = await term.question(accent(`${question} [y/N] `), { signal: active?.signal })
+    return /^(y|yes)$/i.test(answer.trim())
+  }
+  const onEvent = (event: QueryEvent) => {
+    if (event.type === 'text') {
+      stdout.write(clean(event.text))
+      writing = true
+    }
+    if (event.type === 'tool_use') {
+      newline()
+      const data = event.input as Record<string, unknown> | null
+      const label = String(data?.file_path ?? data?.pattern ?? data?.command ?? '').slice(0, 140)
+      console.log(dim(`  ↳ ${clean(event.name)}  ${clean(label)}`))
+    }
+    if (event.type === 'tool_result' && event.is_error) console.log(clean(event.content.slice(0, 1000)))
+  }
+  try {
+    let session = await createSession({ ...options, approve })
+    const status = () =>
+      console.log(
+        dim(
+          `${clean(session.model)} · ${options.permissionMode ?? 'default'} · ${clean(session.cwd)}\n${session.sessionId}`,
+        ),
+      )
+    console.log(accent('Claude TypeScript') + '  ' + dim(`v${version}  /help for commands`))
+    status()
+    while (!lifetime.signal.aborted) {
+      try {
+        let line = prompt || (await term.question(accent('\n❯ '), { signal: lifetime.signal }))
+        prompt = ''
+        while (line.endsWith('\\'))
+          line = line.slice(0, -1) + '\n' + (await term.question('  ', { signal: lifetime.signal }))
+        line = line.trim()
+        if (!line) continue
+        if (line.startsWith('/')) {
+          const [command, arg] = line.split(/\s+/)
+          if (['/exit', '/quit', '/bye'].includes(command!)) break
+          if (command === '/help')
+            console.log(
+              '/status   /sessions   /resume <uuid>   /context   /compact   /clear   /exit\nEnd a line with \\ to continue it. Ctrl+C cancels a turn.',
+            )
+          else if (command === '/status') status()
+          else if (command === '/sessions') await sessions(options)
+          else if (command === '/context' || command === '/compact') {
+            const info = command === '/compact' ? session.compact() : session.contextInfo()
+            console.log(`${info.messages} messages · ${info.bytes} bytes of conversation context`)
+          } else if (command === '/clear' || command === '/resume') {
+            session = await createSession({
+              ...options,
+              sessionId: undefined,
+              forkSession: false,
+              resume: command === '/resume' ? arg || true : undefined,
+              approve,
+            })
+            status()
+          } else console.log('Unknown command. Use /help.')
+          continue
+        }
+        active = new AbortController()
+        const result = await session.send(line, { signal: active.signal, onEvent })
+        newline()
+        if (result.is_error)
+          console.log(result.subtype === 'error_max_turns' ? result.result : 'Response incomplete.')
+        console.log(
+          dim(
+            `${result.num_turns} calls · ${result.usage.input_tokens} in · ${result.usage.output_tokens} out`,
+          ),
+        )
+      } catch (error) {
+        newline()
+        if (!lifetime.signal.aborted)
+          stderr.write((active?.signal.aborted ? 'Interrupted' : clean(message(error))) + '\n')
+      } finally {
+        active = undefined
+      }
+    }
+  } finally {
+    term.close()
+  }
+}
+
+async function main() {
+  const { values: v, positionals } = parse()
+  if (v.help) return console.log(help)
+  if (v.version) return console.log(version)
+  format = v['output-format'] ?? 'text'
+  if (!['text', 'json', 'stream-json'].includes(format)) {
+    format = 'text'
+    throw new Error('Invalid output format')
+  }
+  const input = v['input-format'] ?? 'text'
+  if (input !== 'text' && input !== 'stream-json') throw new Error('Invalid input format')
+  if (input === 'stream-json' && format !== 'stream-json')
+    throw new Error('Use --output-format stream-json with streaming input')
+  if (v.continue && v.resume !== undefined) throw new Error('Choose either --continue or --resume')
+  if (v.resume === '') throw new Error('Provide a session ID')
+  const mode = v['permission-mode'] as PermissionMode | undefined
+  if (mode !== undefined && !modes.includes(mode))
+    throw new Error(`Choose a permission mode from ${modes.join(', ')}`)
+  const required = v['require-tool']
+  if (required !== undefined && !toolNames.includes(required as ToolName))
+    throw new Error('Choose a single tool name for --require-tool')
+  const options: Options = {
+    requireTool: required as ToolName | undefined,
+    cwd: v.cwd,
+    model: v.model,
+    permissionMode: mode,
+    persist: !v['no-session-persistence'],
+    sessionId: v['session-id'],
+    resume: v.continue ? true : v.resume,
+    forkSession: v['fork-session'],
+    maxTurns: v['max-turns'] === undefined ? undefined : Number(v['max-turns']),
+    maxOutputTokens: v['max-output-tokens'] === undefined ? undefined : Number(v['max-output-tokens']),
+    jsonSchema: v['json-schema'] === undefined ? undefined : JSON.parse(v['json-schema']),
+    systemPrompt: v['system-prompt'],
+    appendSystemPrompt: v['append-system-prompt'],
+    bare: v.bare,
+    tools: names(v.tools),
+    allowedTools: names(v.allowedTools, v['allowed-tools']),
+    disallowedTools: names(v.disallowedTools, v['disallowed-tools']),
+  }
+  if (v.sessions) return sessions(options)
+  const prompt = positionals.join(' ')
+  if (v.print || !stdin.isTTY || format !== 'text') return print(options, prompt, input)
+  await interactive(options, prompt)
+}
+stdout.on('error', (e: NodeJS.ErrnoException) => {
+  if (e.code === 'EPIPE') process.exit(0)
+  throw e
+})
+main().catch(failure)

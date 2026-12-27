@@ -1,0 +1,53 @@
+{
+  "name": "claude-typescript",
+  "version": "0.1.0",
+  "description": "A TypeScript coding assistant for the terminal and Node.js using Claude's Messages API.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "claude-ts": "dist/cli.js",
+    "claude-typescript": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "FEATURES.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/cli.js",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:package": "node scripts/package-smoke.mjs",
+    "prepack": "npm run build",
+    "format": "prettier --write src test scripts examples package.json",
+    "format:check": "prettier --check src test scripts examples package.json"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": ">=4.0.114",
+    "@ai-sdk/openai-compatible": ">=3.0.0",
+    "ai": ">=7.1.0",
+    "ajv": ">=8.17.1",
+    "diff": ">=8.0.3",
+    "ignore": ">=7.0.0",
+    "minimatch": ">=11.0.0",
+    "re2js": ">=2.13.1",
+    "zod": ">=4.1.8"
+  },
+  "devDependencies": {
+    "@types/node": ">=22.15.0",
+    "prettier": ">=3.5.0",
+    "typescript": ">=5.9.0"
+  }
+}

@@ -1,0 +1,115 @@
+# Claude TypeScript
+
+An independent terminal coding assistant and TypeScript library for Node.js 22.15+. Search a project, review a proposed patch, run a command, and return to the conversation later. Use Claude through the Anthropic Messages API or a local model through Ollama.
+
+[Quick start](#quick-start) · [Permissions](#permissions) · [TypeScript](#typescript) · [Compatibility](FEATURES.md)
+
+## Quick start
+
+Build from this checkout.
+
+```sh
+npm ci
+npm run build
+node dist/cli.js --help
+```
+
+Set `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in your environment. Start in a project you trust. The current directory supplies the project root. Use `--cwd` to select another directory.
+
+```sh
+node dist/cli.js --permission-mode plan "How does a prompt reach the model?"
+node dist/cli.js -c "Add a test for the error path"
+```
+
+For a local model, start Ollama on loopback with a model you have installed. A short text-only prompt works well for a first check.
+
+```sh
+node dist/cli.js --model ollama/qwen2.5:0.5b --bare --tools "" -p "What is 12 plus 30?"
+```
+
+For file-based checks, use `--require-tool Read` to require a successful read. Tool choice depends on the model. Check the `tool_use` path and `tool_result` content in the stream for the exact evidence.
+
+```sh
+node dist/cli.js -p --tools Read --require-tool Read --output-format stream-json "Read package.json and tell me the version"
+```
+
+For a reusable command, run `npm pack` here, then install the resulting tarball in a project with `npm install /path/to/claude-typescript-0.1.0.tgz`. The package supplies `claude-ts` and `claude-typescript`. The system `claude` command stays separate.
+
+## Permissions
+
+**Review each command before approving it.** Bash runs with your user account's filesystem and network access. The project path checks apply to the dedicated file tools. A separate worktree or OS sandbox gives you additional isolation.
+
+| Mode | File reads and search | Edits | Bash |
+| --- | --- | --- | --- |
+| `default` or `manual` | Allow | Ask | Ask |
+| `plan` | Allow | Hidden | Hidden |
+| `acceptEdits` | Allow | Allow | Ask |
+| `dontAsk` | Allow | Explicit approval list | Explicit approval list |
+
+The terminal shows a unified diff or full command. Type `y` to approve once. Enter declines. In print mode, requests that need a prompt are declined and reported in `permission_denials`. `--allowedTools` preapproves entire tools. `--disallowedTools` takes precedence. Plan mode always exposes only read tools.
+
+```sh
+npx claude-ts -p --tools Read,Glob,Grep "Locate the CLI parser"
+npx claude-ts -p --allowedTools Edit --disallowedTools Bash "Fix the README typo"
+git diff | npx claude-ts -p --bare --tools "" "Summarize this diff"
+```
+
+The selected provider receives your prompts, project instructions, and requested tool results. Use `--bare` to skip project instruction files. Use `--no-session-persistence` for an in-memory conversation. Saved transcripts include prompts, model replies, and tool results. They live under `~/.claude-typescript/sessions` by default. Set `CLAUDE_TS_HOME` to choose another private location.
+
+## Terminal and scripts
+
+Use `/status`, `/context`, `/compact`, `/sessions`, `/resume <uuid>`, `/clear`, `/help`, and `/exit`. End a line with a backslash for multi-line input. Ctrl+C cancels the current turn. Approved changes already applied stay on disk.
+
+Use `/context` to see the conversation size. `/compact` keeps the conversation text and drops prior tool exchanges from the working context. Resume the saved session to restore those exchanges.
+
+```sh
+npx claude-ts --sessions
+npx claude-ts -c --fork-session -p "Explore a different fix"
+npx claude-ts -p --output-format json --permission-mode plan "Summarize the tests"
+npx claude-ts -p --output-format stream-json "Find the package entry point"
+```
+
+Use `--json-schema` for a validated object in `structured_output`.
+
+```sh
+npx claude-ts -p --output-format json --permission-mode plan \
+  --json-schema '{"type":"object","properties":{"entry":{"type":"string"}},"required":["entry"],"additionalProperties":false}' \
+  "Find the package entry point"
+```
+
+## TypeScript
+
+```ts
+import { createSession } from 'claude-typescript'
+
+const session = await createSession({
+  permissionMode: 'plan',
+  maxTurns: 8,
+  persist: false,
+})
+
+const answer = await session.send('Where is input validated?', {
+  signal: AbortSignal.timeout(60_000),
+  onEvent(event) {
+    if (event.type === 'tool_use') console.error(event.name)
+  },
+})
+if (answer.is_error) throw new Error(answer.result)
+console.log(answer.result)
+console.log((await session.send('Which tests cover it?')).result)
+```
+
+Use `query(prompt, options)` for a single request and `listSessions(cwd)` for saved conversations. Supply an `approve` callback for interactive approvals in a host application. For example, `approve: async request => request.tool === 'Edit' && await review(request.diff)` delegates each edit to your review UI.
+
+## Development
+
+```sh
+npm run typecheck
+npm test
+npm run format:check
+npm run test:package
+```
+
+The test suite uses temporary projects and a loopback Messages API fixture. The package check installs a fresh tarball, runs both executables, and compiles a consumer. See [FEATURES.md](FEATURES.md) for the supported surface and limits.
+
+[Apache 2.0](LICENSE)

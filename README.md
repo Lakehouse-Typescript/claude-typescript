@@ -76,6 +76,10 @@ npx claude-ts -p --timeout-ms 60000 --output-format json --permission-mode plan 
 npx claude-ts -p --output-format stream-json "Find the package entry point"
 ```
 
+For a live display, process `stream-json` one line at a time. A single input
+can produce several text deltas and tool events. Use the final `result`
+event as the completed reply so each input contributes one answer.
+
 Use `--json-schema` for a validated object in `structured_output`.
 
 ```sh

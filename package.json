@@ -2,6 +2,14 @@
   "name": "claude-typescript",
   "version": "0.1.0",
   "description": "A TypeScript coding assistant for the terminal and Node.js using Claude's Messages API.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/claude-typescript.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/claude-typescript",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/claude-typescript/issues"
+  },
   "type": "module",
   "license": "Apache-2.0",
   "engines": {

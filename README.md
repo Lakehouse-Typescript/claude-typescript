@@ -127,4 +127,15 @@ npm run test:package
 
 The test suite uses temporary projects and local fixtures for Claude and Ollama. The package check installs a fresh tarball, runs both executables, and compiles a strict TypeScript consumer with declaration checking enabled. See [FEATURES.md](FEATURES.md) for the supported surface and limits.
 
+### Stop a streamed turn
+
+Cancellation from a callback releases the iterator before it reads another
+event. The local stream tests also cover a turn cancelled before its first
+read.
+
+```sh
+npm run build
+node --test test/stream.test.mjs
+```
+
 [Apache 2.0](LICENSE)

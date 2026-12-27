@@ -32,6 +32,8 @@ const aliases: Record<string, string> = {
 }
 
 export interface Options extends Permissions {
+  /** Stop initialization and every turn in this session. */
+  signal?: AbortSignal
   cwd?: string
   model?: string
   languageModel?: LanguageModelV2 | LanguageModelV3 | LanguageModelV4
@@ -141,7 +143,10 @@ function timeout(value: number | undefined) {
 }
 
 export async function createSession(options: Options = {}) {
+  const lifetime = options.signal
+  lifetime?.throwIfAborted()
   let workspace = await Workspace.open(options.cwd ?? process.cwd())
+  lifetime?.throwIfAborted()
   const store = new SessionStore(workspace.root, options.storage)
   if (options.resume !== undefined && options.resume !== true && !z.uuid().safeParse(options.resume).success)
     throw new Error('Invalid resume ID. Use a UUID.')
@@ -167,6 +172,7 @@ export async function createSession(options: Options = {}) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
     }
   }
+  lifetime?.throwIfAborted()
   const selection =
     options.model ||
     options.languageModel?.modelId ||
@@ -202,7 +208,10 @@ export async function createSession(options: Options = {}) {
     if (busy) throw new Error('A turn is already running in this session')
     const started = Date.now()
     const controller = new AbortController()
-    const abortSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+    const signals = [controller.signal]
+    if (lifetime) signals.push(lifetime)
+    if (signal && signal !== lifetime) signals.push(signal)
+    const abortSignal = signals.length === 1 ? controller.signal : AbortSignal.any(signals)
     const duration = timeout(timeoutMs) ?? defaultTimeout
     const timer =
       duration === undefined

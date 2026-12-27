@@ -417,3 +417,17 @@ test('required file validation and tool permissions apply before any provider ca
   await assert.rejects(query('check', { ...settings, requireTool: 'Bash' }), /require-tool/)
   assert.equal(requests.length, 0)
 })
+
+test('session cancellation covers setup and future turns', async (t) => {
+  const { options, requests } = await fixture(t, [['ok']])
+  const scope = new AbortController()
+  const reason = new Error('Session ended')
+  const session = await createSession({ ...options, signal: scope.signal })
+  const turn = new Error('Skip turn')
+  await assert.rejects(session.send('skip', { signal: AbortSignal.abort(turn) }), (e) => e === turn)
+  assert.equal((await session.send('run')).result, 'ok')
+  scope.abort(reason)
+  await assert.rejects(session.send('stop'), (e) => e === reason)
+  await assert.rejects(createSession({ signal: scope.signal, cwd: '/missing' }), (e) => e === reason)
+  assert.equal(requests.length, 1)
+})

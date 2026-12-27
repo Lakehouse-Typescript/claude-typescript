@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { modelMessageSchema, type ModelMessage } from 'ai'
 import { z } from 'zod'
+import type { SessionInfo } from './types.js'
 import { isMissing } from './workspace.js'
 
 const schema = z.object({
@@ -15,12 +16,6 @@ const schema = z.object({
   title: z.string(),
   messages: z.array(modelMessageSchema),
 })
-export interface SessionInfo {
-  sessionId: string
-  title: string
-  updatedAt: string
-  model: string
-}
 export interface Transcript extends SessionInfo {
   root: string
   revision: number

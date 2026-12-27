@@ -1,25 +1,19 @@
 /// <reference types="node" preserve="true" />
 import { randomUUID } from 'node:crypto'
+import type { LanguageModelV2, LanguageModelV3, LanguageModelV4 } from '@ai-sdk/provider'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { anthropicModelCapabilities, createAnthropic } from '@ai-sdk/anthropic'
 import { Ajv } from 'ajv'
-import {
-  ToolLoopAgent,
-  Output,
-  jsonSchema,
-  isStepCount,
-  pruneMessages,
-  type LanguageModel,
-  type ModelMessage,
-} from 'ai'
+import { ToolLoopAgent, Output, jsonSchema, isStepCount, pruneMessages, type ModelMessage } from 'ai'
 import { Workspace } from './workspace.js'
 import { projectTools } from './tools.js'
 import type { Permissions, ToolName } from './permissions.js'
 import { SessionStore, type Transcript } from './sessions.js'
-import { consumeStream, type Result, type TurnOptions } from './stream.js'
+import { consumeStream } from './stream.js'
+import type { Result, SessionInfo, TurnOptions } from './types.js'
 import { z } from 'zod'
 
-export type { Result, QueryEvent, TurnOptions } from './stream.js'
+export type { QueryEvent, Result, SessionInfo, TurnOptions } from './types.js'
 
 export {
   toolNames,
@@ -29,7 +23,6 @@ export {
   type Permissions,
   type Approval,
 } from './permissions.js'
-export type { SessionInfo } from './sessions.js'
 
 const aliases: Record<string, string> = {
   sonnet: 'claude-sonnet-5-6',
@@ -41,7 +34,7 @@ const aliases: Record<string, string> = {
 export interface Options extends Permissions {
   cwd?: string
   model?: string
-  languageModel?: Exclude<LanguageModel, string>
+  languageModel?: LanguageModelV2 | LanguageModelV3 | LanguageModelV4
   apiKey?: string
   authToken?: string
   baseURL?: string
@@ -62,7 +55,7 @@ export interface Options extends Permissions {
   forkSession?: boolean
 }
 
-export async function listSessions(cwd = process.cwd(), storage?: string) {
+export async function listSessions(cwd = process.cwd(), storage?: string): Promise<SessionInfo[]> {
   const { root } = await Workspace.open(cwd)
   return new SessionStore(root, storage).list()
 }

@@ -63,6 +63,8 @@ if(typeof send!=='function'||!session.sessionId) throw Error('Invalid session')
     'nodenext',
     '--target',
     'es2023',
+    '--exactOptionalPropertyTypes',
+    '--noUncheckedIndexedAccess',
     '--skipLibCheck',
     'false',
     'check.ts',

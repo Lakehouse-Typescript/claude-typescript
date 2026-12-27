@@ -1,26 +1,5 @@
 import type { TextStreamPart, ToolSet } from 'ai'
-import type { ToolName } from './permissions.js'
-
-export interface Result {
-  type: 'result'
-  subtype: 'success' | 'error_max_turns' | 'error_incomplete'
-  session_id: string
-  is_error: boolean
-  result: string
-  structured_output?: unknown
-  model: string
-  num_turns: number
-  duration_ms: number
-  usage: { input_tokens: number; output_tokens: number }
-  permission_denials: ToolName[]
-}
-export type QueryEvent =
-  | { type: 'system'; subtype: 'init'; session_id: string; cwd: string; model: string; tools: string[] }
-  | { type: 'text'; text: string }
-  | { type: 'tool_use'; id: string; name: string; input: unknown }
-  | { type: 'tool_result'; id: string; name: string; content: string; is_error: boolean }
-  | Result
-export type TurnOptions = { signal?: AbortSignal; timeoutMs?: number; onEvent?: (event: QueryEvent) => void }
+import type { TurnOptions } from './types.js'
 
 export async function consumeStream(
   stream: AsyncIterable<TextStreamPart<ToolSet>>,
@@ -29,7 +8,9 @@ export async function consumeStream(
 ) {
   const pending = new Map<string, string>()
   try {
+    abortSignal.throwIfAborted()
     for await (const part of stream) {
+      abortSignal.throwIfAborted()
       switch (part.type) {
         case 'text-delta':
           onEvent?.({ type: 'text', text: part.text })
@@ -62,9 +43,11 @@ export async function consumeStream(
         case 'error':
           throw part.error
         case 'abort':
-          throw abortSignal.reason ?? new Error('Interrupted')
+          throw new Error('Interrupted')
       }
+      abortSignal.throwIfAborted()
     }
+    abortSignal.throwIfAborted()
   } finally {
     for (const [id, name] of pending) {
       onEvent?.({

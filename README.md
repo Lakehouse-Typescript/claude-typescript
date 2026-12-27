@@ -114,6 +114,8 @@ Use `query(prompt, options)` for a single request and `listSessions(cwd)` for sa
 
 Supply an `approve(request, signal)` callback for interactive approvals. Pass the signal to your review UI so it can close a pending prompt when the turn ends.
 
+Pass an `AbortSignal` to stop a turn. Cancelling from `onEvent` releases the stream before the next read and preserves the signal's reason.
+
 ## Development
 
 ```sh

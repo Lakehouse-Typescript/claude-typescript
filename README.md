@@ -6,12 +6,14 @@ An independent terminal coding assistant and TypeScript library for Node.js 22.1
 
 ## Quick start
 
-Build from this checkout.
+Build from this checkout. The help and version commands run locally, so
+you can check the installation before choosing a model.
 
 ```sh
 npm ci
 npm run build
 node dist/cli.js --help
+node dist/cli.js --version
 ```
 
 Set `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in your environment. Start in a project you trust. The current directory supplies the project root. Use `--cwd` to select another directory.
@@ -20,6 +22,8 @@ Set `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in your environment. Start in 
 node dist/cli.js --permission-mode plan "How does a prompt reach the model?"
 node dist/cli.js -c "Add a test for the error path"
 ```
+
+### Run with Ollama
 
 For a local model, start Ollama on loopback with a model you have installed. A short text-only prompt works well for a first check.
 

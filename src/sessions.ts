@@ -7,8 +7,9 @@ import { z } from 'zod'
 import type { SessionInfo } from './types.js'
 import { isMissing } from './workspace.js'
 
+const sessionIdSchema = z.uuid()
 const schema = z.object({
-  sessionId: z.uuid(),
+  sessionId: sessionIdSchema,
   root: z.string(),
   revision: z.number().int().positive(),
   updatedAt: z.iso.datetime(),
@@ -37,7 +38,7 @@ export class SessionStore {
     this.directory = resolve(storage, 'sessions', createHash('sha256').update(root).digest('hex'))
   }
   private path(id: string) {
-    if (!z.uuid().safeParse(id).success) throw new Error('Expected a UUID for the session ID')
+    if (!sessionIdSchema.safeParse(id).success) throw new Error('Expected a UUID for the session ID')
     return join(this.directory, id + '.json')
   }
   async read(id: string) {
@@ -56,33 +57,43 @@ export class SessionStore {
       throw new InvalidSession(id)
     return parsed.data
   }
-  async list(): Promise<SessionInfo[]> {
-    const list: SessionInfo[] = []
+  private async *transcripts() {
     let files: string[]
     try {
       files = await readdir(this.directory)
     } catch (e) {
-      if (isMissing(e)) return []
+      if (isMissing(e)) return
       throw e
     }
     for (const file of files) {
-      if (!file.endsWith('.json') || !z.uuid().safeParse(file.slice(0, -5)).success) continue
+      if (!file.endsWith('.json') || !sessionIdSchema.safeParse(file.slice(0, -5)).success) continue
       try {
-        const { sessionId, title, updatedAt, model } = await this.read(file.slice(0, -5))
-        list.push({ sessionId, title, updatedAt, model })
+        yield await this.read(file.slice(0, -5))
       } catch (e) {
         if (!isMissing(e) && !(e instanceof InvalidSession)) throw e
       }
     }
-    return list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  }
+  async list(): Promise<SessionInfo[]> {
+    const list: SessionInfo[] = []
+    for await (const { sessionId, title, updatedAt, model } of this.transcripts()) {
+      list.push({ sessionId, title, updatedAt, model })
+    }
+    return list.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
   }
   async load(id: string | true) {
-    const selected = id === true ? (await this.list())[0]?.sessionId : id
-    if (!selected) throw new Error('No saved sessions in this directory')
+    if (id === true) {
+      let latest: Transcript | undefined
+      for await (const current of this.transcripts()) {
+        if (!latest || Date.parse(current.updatedAt) > Date.parse(latest.updatedAt)) latest = current
+      }
+      if (!latest) throw new Error('No saved sessions in this directory')
+      return latest
+    }
     try {
-      return await this.read(selected)
+      return await this.read(id)
     } catch (e) {
-      if (isMissing(e)) throw new Error(`Session ${selected} was not found in this directory`)
+      if (isMissing(e)) throw new Error(`Session ${id} was not found in this directory`)
       throw e
     }
   }

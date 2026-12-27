@@ -6,11 +6,27 @@ export async function consumeStream(
   abortSignal: AbortSignal,
   onEvent: TurnOptions['onEvent'],
 ) {
+  abortSignal.throwIfAborted()
+  const iterator = stream[Symbol.asyncIterator]()
   const pending = new Map<string, string>()
+  let rejectRead: ((reason: unknown) => void) | undefined
+  const abort = () => rejectRead?.(abortSignal.reason)
+  abortSignal.addEventListener('abort', abort, { once: true })
+  let done = false
   try {
-    abortSignal.throwIfAborted()
-    for await (const part of stream) {
+    for (;;) {
       abortSignal.throwIfAborted()
+      const next = await new Promise<IteratorResult<TextStreamPart<ToolSet>>>((resolve, reject) => {
+        rejectRead = reject
+        iterator.next().then(resolve, reject)
+      })
+      rejectRead = undefined
+      abortSignal.throwIfAborted()
+      if (next.done) {
+        done = true
+        break
+      }
+      const part = next.value
       switch (part.type) {
         case 'text-delta':
           onEvent?.({ type: 'text', text: part.text })
@@ -45,10 +61,11 @@ export async function consumeStream(
         case 'abort':
           throw new Error('Interrupted')
       }
-      abortSignal.throwIfAborted()
     }
-    abortSignal.throwIfAborted()
   } finally {
+    abortSignal.removeEventListener('abort', abort)
+    // A pending next() can prevent an async generator's return() from settling.
+    if (!done) void iterator.return?.().catch(() => undefined)
     for (const [id, name] of pending) {
       onEvent?.({
         type: 'tool_result',

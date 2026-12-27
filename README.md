@@ -1,8 +1,8 @@
-# Claude TypeScript
+# Claude TypeScript — Terminal workflows and library
 
 An independent terminal coding assistant and TypeScript library for Node.js 22.15+. Search a project, review a proposed patch, run a command, and return to the conversation later. Use Claude through the Anthropic Messages API or a local model through Ollama.
 
-[Quick start](#quick-start) · [Permissions](#permissions) · [TypeScript](#typescript) · [Compatibility](FEATURES.md)
+Node.js 22.15+ · [Quick start](#quick-start) · [Permissions](#permissions) · [TypeScript](#typescript) · [Features](FEATURES.md) · [Review script](examples/review.mjs) · [Development](#development) · [License](#license)
 
 ## Quick start
 
@@ -76,6 +76,11 @@ npx claude-ts -p --timeout-ms 60000 --output-format json --permission-mode plan 
 npx claude-ts -p --output-format stream-json "Find the package entry point"
 ```
 
+Use `--sessions` to list conversations for this directory, newest first.
+Use `-c` to continue the most recent one or `--resume <uuid>` to select a
+specific conversation. Add `--fork-session` to keep the original history
+and save the new replies separately.
+
 For a live display, process `stream-json` one line at a time. A single input
 can produce several text deltas and tool events. Use the final `result`
 event as the completed reply so each input contributes one answer.
@@ -117,6 +122,10 @@ Supply an `approve(request, signal)` callback for interactive approvals. Pass th
 Pass `{ signal }` to `createSession` to cover setup and every turn. Pass it to
 `session.send` to stop just one turn and reuse the session. Cancelling from `onEvent` releases the stream before the next read and preserves the signal's reason.
 
+## Guides
+
+[Permissions](#permissions) · [TypeScript API](#typescript)
+
 ## Development
 
 ```sh
@@ -139,4 +148,6 @@ npm run build
 node --test test/stream.test.mjs
 ```
 
-[Apache 2.0](LICENSE)
+## License
+
+[Apache License 2.0](LICENSE)

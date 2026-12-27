@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createSession, listSessions, query } from '../dist/index.js'
+import { SessionStore } from '../dist/sessions.js'
 import { fixture } from './helpers.mjs'
 
 async function savedSession(t) {
@@ -14,6 +15,30 @@ async function savedSession(t) {
   const path = join(directory, id + '.json')
   return { cwd, storage, options, directory, id, path }
 }
+
+test('continue reads each transcript once and compares ISO times with different precision', async (t) => {
+  const { cwd, storage } = await fixture(t)
+  const store = new SessionStore(cwd, storage)
+  const times = ['2026-01-02T12:00:00Z', '2026-01-02T12:00:00.123Z', '2026-01-01T23:59:59.999Z']
+  for (const updatedAt of times) {
+    await store.save({
+      sessionId: randomUUID(),
+      root: cwd,
+      revision: 1,
+      updatedAt,
+      title: 'example',
+      model: 'local',
+      messages: [],
+    })
+  }
+  assert.deepEqual(
+    (await store.list()).map((item) => item.updatedAt),
+    [times[1], times[0], times[2]],
+  )
+  const read = t.mock.method(store, 'read')
+  assert.equal((await store.load(true)).updatedAt, times[1])
+  assert.equal(read.mock.callCount(), times.length)
+})
 
 test('listing and continuing skip damaged and unrelated transcripts, explicit resume identifies the bad ID', async (t) => {
   const { cwd, storage, options, directory, id, path } = await savedSession(t)

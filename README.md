@@ -27,10 +27,11 @@ For a local model, start Ollama on loopback with a model you have installed. A s
 node dist/cli.js --model ollama/qwen2.5:0.5b --bare --tools "" -p "What is 12 plus 30?"
 ```
 
-For file-based checks, use `--require-tool Read` to require a successful read. Tool choice depends on the model. Check the `tool_use` path and `tool_result` content in the stream for the exact evidence.
+Use `--require-read` to accept an answer only after the model reads a specific project file during this prompt. The stream shows the path in `tool_use` and the numbered lines in `tool_result`. Use `--require-tool Read` when any successful read will do.
 
 ```sh
-node dist/cli.js -p --tools Read --require-tool Read --output-format stream-json "Read package.json and tell me the version"
+node dist/cli.js -p --tools Read --require-read package.json \
+  --output-format stream-json "What version does this package declare?"
 ```
 
 For a reusable command, run `npm pack` here, then install the resulting tarball in a project with `npm install /path/to/claude-typescript-0.1.0.tgz`. The package supplies `claude-ts` and `claude-typescript`. The system `claude` command stays separate.
@@ -62,10 +63,12 @@ Use `/status`, `/context`, `/compact`, `/sessions`, `/resume <uuid>`, `/clear`, 
 
 Use `/context` to see the conversation size. `/compact` keeps the conversation text and drops prior tool exchanges from the working context. Resume the saved session to restore those exchanges.
 
+Set `--timeout-ms` to give each prompt a time budget across model calls, tools, and approvals. For example, `--timeout-ms 60000` allows one minute per prompt. Scripts can check the exit code and the final `result` record.
+
 ```sh
 npx claude-ts --sessions
 npx claude-ts -c --fork-session -p "Explore a different fix"
-npx claude-ts -p --output-format json --permission-mode plan "Summarize the tests"
+npx claude-ts -p --timeout-ms 60000 --output-format json --permission-mode plan "Summarize the tests"
 npx claude-ts -p --output-format stream-json "Find the package entry point"
 ```
 
@@ -85,11 +88,11 @@ import { createSession } from 'claude-typescript'
 const session = await createSession({
   permissionMode: 'plan',
   maxTurns: 8,
+  timeoutMs: 60_000,
   persist: false,
 })
 
 const answer = await session.send('Where is input validated?', {
-  signal: AbortSignal.timeout(60_000),
   onEvent(event) {
     if (event.type === 'tool_use') console.error(event.name)
   },
@@ -99,7 +102,9 @@ console.log(answer.result)
 console.log((await session.send('Which tests cover it?')).result)
 ```
 
-Use `query(prompt, options)` for a single request and `listSessions(cwd)` for saved conversations. Supply an `approve` callback for interactive approvals in a host application. For example, `approve: async request => request.tool === 'Edit' && await review(request.diff)` delegates each edit to your review UI.
+Use `query(prompt, options)` for a single request and `listSessions(cwd)` for saved conversations. Set `requireRead: 'package.json'` for a file-specific check. Each `send` accepts a `timeoutMs` override and a caller's `AbortSignal` as `signal`. A deadline rejects the promise with a `TimeoutError`. The session stays ready for the next prompt.
+
+Supply an `approve(request, signal)` callback for interactive approvals. Pass the signal to your review UI so it can close a pending prompt when the turn ends.
 
 ## Development
 
@@ -110,6 +115,6 @@ npm run format:check
 npm run test:package
 ```
 
-The test suite uses temporary projects and a loopback Messages API fixture. The package check installs a fresh tarball, runs both executables, and compiles a consumer. See [FEATURES.md](FEATURES.md) for the supported surface and limits.
+The test suite uses temporary projects and local fixtures for Claude and Ollama. The package check installs a fresh tarball, runs both executables, and compiles a strict TypeScript consumer with declaration checking enabled. See [FEATURES.md](FEATURES.md) for the supported surface and limits.
 
 [Apache 2.0](LICENSE)

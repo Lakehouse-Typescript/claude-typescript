@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile, writeFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createSession, query, listSessions } from '../dist/index.js'
-import { fixture, call, respond } from './helpers.mjs'
+import { fixture, call, respond, localReply } from './helpers.mjs'
 
 test('find, read, edit, verify, and resume a project through the Messages API', async (t) => {
   const { cwd, options, requests, storage } = await fixture(t, [
@@ -134,6 +134,81 @@ test('canceling a request leaves the session ready for the next turn', async (t)
   assert.doesNotMatch(JSON.stringify(requests[1].body.messages), /cancel this/)
 })
 
+test('only committed turns carry read access into the next prompt', async (t) => {
+  const read = (file_path) => call('Read', { file_path })
+  const write = (file_path, id) => call('Write', { file_path, content: 'changed' }, id)
+  const { cwd, options, requests } = await fixture(t, [
+    [read('kept')],
+    ['Read the first file.'],
+    [read('discarded')],
+    (res) => respond(res, ['cut short'], 'max_tokens'),
+    [write('kept', 'a'), write('discarded', 'b')],
+    ['Done.'],
+    [write('kept', 'c')],
+    ['Read again.'],
+  ])
+  for (const name of ['kept', 'discarded']) await writeFile(join(cwd, name), 'original')
+  const session = await createSession({ ...options, permissionMode: 'acceptEdits' })
+  await session.send('Read the first file')
+  const before = session.contextInfo()
+  assert.equal((await session.send('Read the other file')).is_error, true)
+  assert.deepEqual(session.contextInfo(), before)
+  await session.send('Update both')
+  assert.match(JSON.stringify(requests[5].body.messages.at(-1)), /Read the latest/)
+  assert.equal(await readFile(join(cwd, 'kept'), 'utf8'), 'changed')
+  assert.equal(await readFile(join(cwd, 'discarded'), 'utf8'), 'original')
+  session.compact()
+  await session.send('Write once more')
+  assert.match(JSON.stringify(requests[7].body.messages.at(-1)), /Read the latest/)
+})
+
+test('empty or malformed resume IDs fail before starting a new session', async (t) => {
+  const { options, requests } = await fixture(t)
+  for (const resume of ['', 'not-a-uuid']) await assert.rejects(createSession({ ...options, resume }), /UUID/)
+  assert.equal(requests.length, 0)
+})
+
+test(
+  'a turn deadline cancels pending approvals and the next prompt can proceed',
+  { timeout: 15000 },
+  async (t) => {
+    const { options, cwd, requests } = await fixture(t, [
+      [call('Write', { file_path: 'pending', content: 'first' })],
+      ['recovered'],
+    ])
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    let canceled = false
+    const session = await createSession({
+      ...options,
+      timeoutMs: 10_000,
+      approve: (_request, signal) =>
+        new Promise((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              canceled = true
+              resolve(true)
+            },
+            { once: true },
+          )
+          t.mock.timers.tick(500)
+        }),
+    })
+    await assert.rejects(session.send('time out', { timeoutMs: 500 }), { name: 'TimeoutError' })
+    t.mock.timers.reset()
+    assert.equal(canceled, true)
+    assert.equal(session.contextInfo().messages, 0)
+    assert.equal((await session.send('continue')).result, 'recovered')
+    assert.doesNotMatch(JSON.stringify(requests[1].body.messages), /time out/)
+    await assert.rejects(stat(join(cwd, 'pending')), { code: 'ENOENT' })
+    for (const timeoutMs of [0, -1, 0.5, 2 ** 31]) {
+      await assert.rejects(createSession({ ...options, timeoutMs }), /timeoutMs/)
+      await assert.rejects(session.send('bad deadline', { timeoutMs }), /timeoutMs/)
+    }
+    assert.equal(requests.length, 2)
+  },
+)
+
 test('acceptEdits approves file changes and still asks for shell commands', async (t) => {
   const { options, cwd } = await fixture(t, [
     [call('Write', { file_path: 'new', content: 'ok' }, 'a'), call('Bash', { command: 'echo hi' }, 'b')],
@@ -204,28 +279,7 @@ test('custom endpoint with a version suffix and token authentication', async (t)
 })
 
 test('local model requests use the loopback chat endpoint independently of cloud settings', async (t) => {
-  const { options, requests } = await fixture(t, [
-    (res) => {
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
-      for (const [delta, finish_reason] of [
-        [{ role: 'assistant', content: 'local response' }, null],
-        [{}, 'stop'],
-      ]) {
-        res.write(
-          'data: ' +
-            JSON.stringify({
-              id: 'chat-local',
-              object: 'chat.completion.chunk',
-              created: 123,
-              model: 'local',
-              choices: [{ index: 0, delta, finish_reason }],
-            }) +
-            '\n\n',
-        )
-      }
-      res.end('data: [DONE]\n\n')
-    },
-  ])
+  const { options, requests } = await fixture(t, [localReply('local response')])
   const result = await query('hello', { ...options, model: 'ollama/local', ollamaHost: options.baseURL })
   assert.equal(result.result, 'local response')
   assert.equal(requests[0].url, '/v1/chat/completions')
@@ -235,6 +289,61 @@ test('local model requests use the loopback chat endpoint independently of cloud
   const schemas = JSON.stringify(requests[0].body.tools)
   assert.doesNotMatch(schemas, /exclusiveMinimum|minimum|maximum/)
   assert.match(schemas, /integer/)
+})
+
+test('Ollama streams a required Read, receives the result, and reports usage across calls', async (t) => {
+  const { options, requests, cwd } = await fixture(t, [
+    localReply(call('Read', { file_path: 'note.txt' }, 'file-call')),
+    localReply('indigo'),
+  ])
+  await writeFile(join(cwd, 'note.txt'), 'The project color is indigo.\n')
+  const events = []
+  const result = await query('What is the color?', {
+    ...options,
+    model: 'ollama/local',
+    ollamaHost: options.baseURL,
+    tools: ['Read'],
+    requireRead: 'note.txt',
+    onEvent: (event) => events.push(event),
+  })
+  assert.equal(result.result, 'indigo')
+  assert.equal(result.is_error, false)
+  assert.deepEqual(result.usage, { input_tokens: 16, output_tokens: 8 })
+  assert.deepEqual(requests[0].body.tool_choice, { type: 'function', function: { name: 'Read' } })
+  assert.equal(requests[0].body.parallel_tool_calls, false)
+  const observation = requests[1].body.messages.at(-1)
+  assert.equal(observation.role, 'tool')
+  assert.equal(observation.tool_call_id, 'file-call')
+  assert.match(observation.content, /The project color is indigo/)
+  assert.deepEqual(
+    events.map((e) => e.type),
+    ['system', 'tool_use', 'tool_result', 'text', 'result'],
+  )
+  assert.equal(events[1].id, events[2].id)
+})
+
+test('Ollama validates schema output in text-only mode', async (t) => {
+  const { options, requests } = await fixture(t, [
+    localReply('{"color":"indigo"}'),
+    localReply('{"color":"pink"}'),
+  ])
+  const settings = {
+    ...options,
+    model: 'ollama/local',
+    ollamaHost: options.baseURL,
+    tools: [],
+    jsonSchema: {
+      type: 'object',
+      properties: { color: { enum: ['indigo', 'red'] } },
+      required: ['color'],
+      additionalProperties: false,
+    },
+  }
+  const answer = await query('color', settings)
+  assert.deepEqual(answer.structured_output, { color: 'indigo' })
+  assert.equal(requests[0].body.response_format.type, 'json_schema')
+  assert.equal(requests[0].body.tools, undefined)
+  await assert.rejects(query('color', settings), /did not match schema/)
 })
 
 test('a required tool must be available and return a successful result', async (t) => {
@@ -263,4 +372,48 @@ test('a required tool still follows the normal approval policy', async (t) => {
   assert.equal(denied.is_error, true)
   assert.deepEqual(denied.permission_denials, ['Bash'])
   assert.match(JSON.stringify(requests.at(-1).body.messages), /Permission denied/)
+})
+
+test('a required file must yield content in this turn, with normalized project paths', async (t) => {
+  const read = (file_path, offset) => [call('Read', { file_path, offset })]
+  const { options, cwd, requests } = await fixture(t, [
+    read('./target.txt'),
+    ['correct'],
+    read('other.txt'),
+    ['wrong file'],
+    read('target.txt', 100),
+    ['past the end'],
+    read('target.txt', 2),
+    ['second line'],
+    read('empty.txt'),
+    ['empty'],
+  ])
+  await writeFile(join(cwd, 'target.txt'), 'one\ntwo')
+  await writeFile(join(cwd, 'other.txt'), 'one\ntwo')
+  await writeFile(join(cwd, 'empty.txt'), '')
+  const session = await createSession({ ...options, requireRead: join(cwd, 'target.txt') })
+  assert.equal((await session.send('check')).result, 'correct')
+  assert.equal(requests[0].body.tool_choice.name, 'Read')
+  assert.match(JSON.stringify(requests[0].body.system), /target\.txt/)
+  const previous = session.contextInfo()
+  for (const prompt of ['wrong', 'past EOF']) {
+    const result = await session.send(prompt)
+    assert.equal(result.subtype, 'error_incomplete')
+    assert.match(result.result, /target\.txt/)
+    assert.deepEqual(session.contextInfo(), previous)
+  }
+  assert.equal((await session.send('read a page')).result, 'second line')
+  assert.equal((await query('check', { ...options, requireRead: 'empty.txt' })).is_error, false)
+})
+
+test('required file validation and tool permissions apply before any provider call', async (t) => {
+  const { options, cwd, requests } = await fixture(t)
+  await writeFile(join(cwd, 'file'), 'data')
+  for (const requireRead of ['', '.', '../file', '.env', 'missing']) {
+    await assert.rejects(query('check', { ...options, requireRead }), /file|path|project/i)
+  }
+  const settings = { ...options, requireRead: 'file' }
+  await assert.rejects(query('check', { ...settings, disallowedTools: ['Read'] }), /unavailable/)
+  await assert.rejects(query('check', { ...settings, requireTool: 'Bash' }), /require-tool/)
+  assert.equal(requests.length, 0)
 })

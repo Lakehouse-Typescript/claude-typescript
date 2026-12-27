@@ -2,27 +2,19 @@ import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { runCommand } from './command.js'
 import { replaceText, type Workspace } from './workspace.js'
-
-export const toolNames = ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'] as const
-export type ToolName = (typeof toolNames)[number]
-export const modes = ['default', 'manual', 'plan', 'acceptEdits', 'dontAsk'] as const
-export type PermissionMode = (typeof modes)[number]
-export type Approval =
-  { tool: 'Write' | 'Edit'; path: string; diff: string } | { tool: 'Bash'; command: string }
-export type Permissions = {
-  permissionMode?: PermissionMode
-  tools?: readonly ToolName[]
-  allowedTools?: readonly ToolName[]
-  disallowedTools?: readonly ToolName[]
-  approve?: (request: Approval) => Promise<boolean> | boolean
-}
+import { modes, toolNames, type Permissions, type ToolName, type Approval } from './permissions.js'
 
 const file_path = z.string().min(1).max(4096)
 const path = file_path.optional()
 const limit = z.number().int().min(1).max(1000).optional()
 const pattern = z.string().min(1).max(512)
 
-export function projectTools(workspace: Workspace, options: Permissions, denials: ToolName[]) {
+export function projectTools(
+  workspace: Workspace,
+  options: Permissions,
+  denials: ToolName[],
+  signal: AbortSignal,
+) {
   const {
     permissionMode: mode = 'default',
     allowedTools = [],
@@ -34,12 +26,13 @@ export function projectTools(workspace: Workspace, options: Permissions, denials
     if (!toolNames.includes(name)) throw new Error(`Unknown tool ${name}`)
   }
   const approve = async (request: Approval) => {
+    signal.throwIfAborted()
     if (
       mode !== 'plan' &&
       (allowedTools.includes(request.tool) || (mode === 'acceptEdits' && request.tool !== 'Bash'))
     )
       return
-    if (mode !== 'dontAsk' && mode !== 'plan' && (await options.approve?.(request)) === true) return
+    if (mode !== 'dontAsk' && mode !== 'plan' && (await options.approve?.(request, signal)) === true) return
     denials.push(request.tool)
     throw new Error(`Permission denied for ${request.tool}. Stop and explain the required permission.`)
   }

@@ -139,6 +139,59 @@ test('malformed streaming input exits with one structured error', async (t) => {
   assert.equal(requests.length, 0)
 })
 
+test('argument errors honor the requested JSON format on either side of a bad flag', async (t) => {
+  const { run, requests } = await fixture(t)
+  for (const args of [
+    ['--unknown', '--output-format=json'],
+    ['--output-format', 'stream-json', '--max-turns'],
+    ['--output-format=json', '--timeout-ms', '0', 'test'],
+  ]) {
+    const result = await run(args)
+    assert.equal(result.code, 1)
+    assert.equal(result.err, '')
+    assert.equal(JSON.parse(result.out).is_error, true)
+  }
+  const plain = await run(['--unknown', '--', '--output-format=json'])
+  assert.match(plain.err, /Unknown option/)
+  assert.equal(requests.length, 0)
+})
+
+test('streaming input stops at the first bad record and identifies its line and session', async (t) => {
+  const { run, requests } = await fixture(t, [['first answer']])
+  const valid = JSON.stringify({ type: 'user', message: { content: 'hello' } })
+  const invalid = JSON.stringify({ type: 'user', message: { role: false, content: 'wrong' } })
+  const result = await run(
+    ['--input-format=stream-json', '--output-format=stream-json'],
+    [valid, '', invalid, valid].join('\r\n'),
+  )
+  assert.equal(result.code, 1)
+  const events = result.out.trim().split('\n').map(JSON.parse)
+  const results = events.filter((event) => event.type === 'result')
+  assert.equal(results.length, 2)
+  assert.equal(results[0].is_error, false)
+  assert.equal(results[1].is_error, true)
+  assert.equal(results[1].session_id, results[0].session_id)
+  assert.match(results[1].result, /line 3/)
+  assert.equal(requests.length, 1)
+})
+
+test('a print deadline ends a stalled turn with one identifiable error and no saved conversation', async (t) => {
+  const { run, requests } = await fixture(t, [() => {}])
+  const result = await run(['-p', '--timeout-ms=2000', '--output-format=stream-json', 'wait'])
+  assert.equal(result.code, 1)
+  assert.equal(result.err, '')
+  const events = result.out.trim().split('\n').map(JSON.parse)
+  assert.deepEqual(
+    events.map((event) => event.type),
+    ['system', 'result'],
+  )
+  assert.equal(events[1].session_id, events[0].session_id)
+  assert.equal(events[1].model, events[0].model)
+  assert.match(events[1].result, /timed out after 2000 ms/)
+  assert.equal(requests.length, 1)
+  assert.deepEqual(JSON.parse((await run(['--sessions', '--output-format=json'])).out), [])
+})
+
 test('the review example runs in the selected project and exposes only read tools', async (t) => {
   const { env, cwd, requests } = await fixture(t, [['Found the entry point.']])
   const { execFile } = await import('node:child_process')
@@ -168,6 +221,23 @@ test('a required file read in print mode fails closed when the provider guesses'
   const denied = await run(args)
   assert.equal(denied.code, 1)
   assert.match(JSON.parse(denied.out).result, /did not complete successfully/)
+})
+
+test('--require-read distinguishes the requested file from a successful unrelated read', async (t) => {
+  const { cwd, run } = await fixture(t, [
+    [call('Read', { file_path: 'other' })],
+    ['guessed'],
+    [call('Read', { file_path: 'requested' })],
+    ['verified'],
+  ])
+  for (const file of ['other', 'requested']) await writeFile(join(cwd, file), 'content')
+  const args = ['-p', '--tools=Read', '--require-read=requested', '--output-format=json', 'check']
+  const wrong = await run(args)
+  assert.equal(wrong.code, 1)
+  assert.match(JSON.parse(wrong.out).result, /requested/)
+  const correct = await run(args)
+  assert.equal(correct.code, 0)
+  assert.equal(JSON.parse(correct.out).result, 'verified')
 })
 
 test('Opus receives only the required tool first and rejects guesses without an SDK warning', async (t) => {

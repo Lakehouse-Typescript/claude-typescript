@@ -3,17 +3,9 @@ import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
 import { readFileSync } from 'node:fs'
 import { stdin, stdout, stderr } from 'node:process'
-import {
-  createSession,
-  listSessions,
-  modes,
-  toolNames,
-  type PermissionMode,
-  type ToolName,
-  type Options,
-  type QueryEvent,
-  type Approval,
-} from './index.js'
+import { readTextInput, readUserPrompts } from './input.js'
+import { modes, toolNames, type PermissionMode, type ToolName } from './permissions.js'
+import type { Options, Session, QueryEvent, Approval } from './index.js'
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const help = `claude-ts ${version}   ·   coding with Claude in your terminal
@@ -35,6 +27,7 @@ Conversation
       --model <id>                sonnet, opus, haiku, fable, full ID, or ollama/<model>
       --max-turns <n>             Model calls per prompt (default 20)
       --max-output-tokens <n>     Output budget per model call (default 8192)
+      --timeout-ms <n>            Time limit per prompt, including tools and approvals
       --output-format <format>    text, json, or stream-json
       --input-format <format>     text or stream-json (one user record per line)
       --json-schema <json>        Validate a structured object response
@@ -44,13 +37,14 @@ Conversation
       --cwd <path>                Work in this directory
 
 Permissions
-      --permission-mode <mode>    default, manual, plan, acceptEdits, dontAsk
+      --permission-mode <mode>    ${modes.join(', ')}
       --tools <list>              Expose comma-separated tools ("" for none)
       --require-tool <name>       Require a successful call before accepting the answer
+      --require-read <path>       Require a successful Read of this project file per prompt
       --allowedTools <list>       Preapprove listed tools
       --disallowedTools <list>    Remove listed tools, overriding approvals
 
-Tools   Read, Glob, Grep, Write, Edit, Bash
+Tools   ${toolNames.join(', ')}
 Default permissions ask before writes and commands. Print mode declines prompts.
 Bash runs with your operating system permissions. Use it only in trusted projects.
 
@@ -76,6 +70,7 @@ function parse() {
       'no-session-persistence': boolean,
       'max-turns': string,
       'max-output-tokens': string,
+      'timeout-ms': string,
       'permission-mode': string,
       'output-format': string,
       'input-format': string,
@@ -87,6 +82,7 @@ function parse() {
       cwd: string,
       tools: list,
       'require-tool': string,
+      'require-read': string,
       allowedTools: list,
       disallowedTools: list,
       'allowed-tools': list,
@@ -115,14 +111,23 @@ const json = (record: unknown) => console.log(JSON.stringify(record))
 let format = 'text'
 let active: AbortController | undefined
 const stop = () => active?.abort(new Error('Interrupted'))
-function failure(error: unknown) {
+function failure(error: unknown, session?: Session) {
   const result = message(error)
   if (format === 'text') stderr.write(`Error: ${clean(result)}\n`)
-  else json({ type: 'result', subtype: 'error', is_error: true, result })
-  process.exitCode = active?.signal.aborted || result === 'Interrupted' ? 130 : 1
+  else
+    json({
+      type: 'result',
+      subtype: 'error',
+      is_error: true,
+      result,
+      session_id: session?.sessionId,
+      model: session?.model,
+    })
+  process.exitCode = active?.signal.aborted ? 130 : 1
 }
 
 async function sessions(options: Options) {
+  const { listSessions } = await import('./index.js')
   const saved = await listSessions(options.cwd, options.storage)
   if (format !== 'text') return json(saved)
   if (!saved.length) console.log('No saved conversations in this directory.')
@@ -130,8 +135,7 @@ async function sessions(options: Options) {
     console.log(`${item.sessionId}  ${item.updatedAt.slice(0, 16)}  ${clean(item.title)}`)
 }
 
-async function print(options: Options, prompt: string, input: string) {
-  const session = await createSession(options)
+async function print(session: Session, prompt: string, input: string) {
   process.on('SIGINT', () => {
     if (active) stop()
     else process.exit(130)
@@ -156,42 +160,20 @@ async function print(options: Options, prompt: string, input: string) {
   if (input === 'stream-json') {
     if (prompt) throw new Error('Provide user messages on stdin with --input-format stream-json')
     let count = 0
-    const lines = createInterface({ input: stdin, crlfDelay: Infinity })
-    try {
-      for await (const line of lines) {
-        if (!line.trim()) continue
-        if (line.length > 2_000_000) throw new Error('User record exceeds 2 million characters')
-        const record = JSON.parse(line)
-        const content = record?.message?.content
-        if (
-          record?.type !== 'user' ||
-          (record.message?.role && record.message.role !== 'user') ||
-          typeof content !== 'string'
-        )
-          throw new Error('Expected a user record with string message.content')
-        await send(content)
-        count++
-        if (process.exitCode) break
-      }
-    } finally {
-      lines.close()
-      stdin.pause()
+    for await (const content of readUserPrompts(stdin.setEncoding('utf8'))) {
+      await send(content)
+      count++
+      if (process.exitCode) break
     }
     if (!count) throw new Error('Provide at least one user record')
   } else {
-    let piped = ''
-    if (!stdin.isTTY) {
-      stdin.setEncoding('utf8')
-      for await (const chunk of stdin) {
-        piped += chunk
-        if (piped.length > 2_000_000) throw new Error('Standard input exceeds 2 million characters')
-      }
-    }
-    await send([piped.trimEnd(), prompt].filter(Boolean).join('\n\n'))
+    const piped = stdin.isTTY ? '' : await readTextInput(stdin.setEncoding('utf8'))
+    await send([piped, prompt].filter(Boolean).join('\n\n'))
   }
 }
 
 async function interactive(options: Options, prompt: string) {
+  const { createSession } = await import('./index.js')
   const term = createInterface({ input: stdin, output: stdout, historySize: 250 })
   const color = stdout.isTTY && !process.env.NO_COLOR
   const accent = (text: string) => (color ? `\x1b[38;5;173m${text}\x1b[0m` : text)
@@ -211,12 +193,12 @@ async function interactive(options: Options, prompt: string) {
     if (writing) stdout.write('\n')
     writing = false
   }
-  const approve = async (request: Approval) => {
+  const approve = async (request: Approval, signal: AbortSignal) => {
     newline()
     const preview = request.tool === 'Bash' ? request.command : request.diff
     console.log(clean(preview))
     const question = request.tool === 'Bash' ? 'Run this command on your machine?' : 'Apply this change?'
-    const answer = await term.question(accent(`${question} [y/N] `), { signal: active?.signal })
+    const answer = await term.question(accent(`${question} [y/N] `), { signal })
     return /^(y|yes)$/i.test(answer.trim())
   }
   const onEvent = (event: QueryEvent) => {
@@ -277,8 +259,7 @@ async function interactive(options: Options, prompt: string) {
         active = new AbortController()
         const result = await session.send(line, { signal: active.signal, onEvent })
         newline()
-        if (result.is_error)
-          console.log(result.subtype === 'error_max_turns' ? result.result : 'Response incomplete.')
+        if (result.is_error) console.log(clean(result.result.split('\n').at(-1)!))
         console.log(
           dim(
             `${result.num_turns} calls · ${result.usage.input_tokens} in · ${result.usage.output_tokens} out`,
@@ -298,7 +279,17 @@ async function interactive(options: Options, prompt: string) {
 }
 
 async function main() {
-  const { values: v, positionals } = parse()
+  let parsed
+  try {
+    parsed = parse()
+  } catch (error) {
+    // A strict parse can fail before the output format is available.
+    const { values } = parseArgs({ strict: false, options: { 'output-format': string } })
+    const requested = values['output-format']
+    if (requested === 'json' || requested === 'stream-json') format = requested
+    throw error
+  }
+  const { values: v, positionals } = parsed
   if (v.help) return console.log(help)
   if (v.version) return console.log(version)
   format = v['output-format'] ?? 'text'
@@ -320,6 +311,7 @@ async function main() {
     throw new Error('Choose a single tool name for --require-tool')
   const options: Options = {
     requireTool: required as ToolName | undefined,
+    requireRead: v['require-read'],
     cwd: v.cwd,
     model: v.model,
     permissionMode: mode,
@@ -329,6 +321,7 @@ async function main() {
     forkSession: v['fork-session'],
     maxTurns: v['max-turns'] === undefined ? undefined : Number(v['max-turns']),
     maxOutputTokens: v['max-output-tokens'] === undefined ? undefined : Number(v['max-output-tokens']),
+    timeoutMs: v['timeout-ms'] === undefined ? undefined : Number(v['timeout-ms']),
     jsonSchema: v['json-schema'] === undefined ? undefined : JSON.parse(v['json-schema']),
     systemPrompt: v['system-prompt'],
     appendSystemPrompt: v['append-system-prompt'],
@@ -339,7 +332,11 @@ async function main() {
   }
   if (v.sessions) return sessions(options)
   const prompt = positionals.join(' ')
-  if (v.print || !stdin.isTTY || format !== 'text') return print(options, prompt, input)
+  if (v.print || !stdin.isTTY || format !== 'text') {
+    const { createSession } = await import('./index.js')
+    const session = await createSession(options)
+    return print(session, prompt, input).catch((error) => failure(error, session))
+  }
   await interactive(options, prompt)
 }
 stdout.on('error', (e: NodeJS.ErrnoException) => {

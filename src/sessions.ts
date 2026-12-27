@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { modelMessageSchema, type ModelMessage } from 'ai'
 import { z } from 'zod'
 import { isMissing } from './workspace.js'
@@ -27,6 +27,12 @@ export interface Transcript extends SessionInfo {
   messages: ModelMessage[]
 }
 
+class InvalidSession extends Error {
+  constructor(id: string) {
+    super(`Invalid session ${id}`)
+  }
+}
+
 export class SessionStore {
   private readonly directory: string
   constructor(
@@ -40,9 +46,19 @@ export class SessionStore {
     return join(this.directory, id + '.json')
   }
   async read(id: string) {
-    const parsed = schema.safeParse(JSON.parse(await readFile(this.path(id), 'utf8')))
+    const path = this.path(id)
+    const info = await lstat(path)
+    if (!info.isFile() || info.nlink !== 1) throw new InvalidSession(id)
+    const text = await readFile(path, 'utf8')
+    let data: unknown
+    try {
+      data = JSON.parse(text)
+    } catch {
+      throw new InvalidSession(id)
+    }
+    const parsed = schema.safeParse(data)
     if (!parsed.success || parsed.data.root !== this.root || parsed.data.sessionId !== id)
-      throw new Error(`Invalid session ${id}`)
+      throw new InvalidSession(id)
     return parsed.data
   }
   async list(): Promise<SessionInfo[]> {
@@ -60,12 +76,7 @@ export class SessionStore {
         const { sessionId, title, updatedAt, model } = await this.read(file.slice(0, -5))
         list.push({ sessionId, title, updatedAt, model })
       } catch (e) {
-        if (
-          !isMissing(e) &&
-          !(e instanceof SyntaxError) &&
-          !(e instanceof Error && e.message.startsWith('Invalid session'))
-        )
-          throw e
+        if (!isMissing(e) && !(e instanceof InvalidSession)) throw e
       }
     }
     return list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -81,7 +92,7 @@ export class SessionStore {
     }
   }
 
-  async save(data: Transcript) {
+  async save(data: Transcript, signal?: AbortSignal) {
     const file = this.path(data.sessionId)
     await mkdir(this.directory, { recursive: true, mode: 0o700 })
     const lock = file + '.lock'
@@ -98,7 +109,8 @@ export class SessionStore {
       })
       if ((previous?.revision ?? 0) !== data.revision - 1)
         throw new Error('Session changed. Resume it again or use --fork-session.')
-      await writeFile(temp, JSON.stringify(data), { flag: 'wx', mode: 0o600 })
+      await writeFile(temp, JSON.stringify(data), { flag: 'wx', mode: 0o600, signal })
+      signal?.throwIfAborted()
       await rename(temp, file)
     } finally {
       await Promise.all([rm(temp, { force: true }), rm(lock, { recursive: true, force: true })])

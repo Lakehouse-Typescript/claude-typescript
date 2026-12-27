@@ -37,6 +37,8 @@
   "dependencies": {
     "@ai-sdk/anthropic": ">=4.0.114",
     "@ai-sdk/openai-compatible": ">=3.0.0",
+    "@types/json-schema": ">=7.0.0",
+    "@types/node": ">=22.15.0",
     "ai": ">=7.1.0",
     "ajv": ">=8.17.1",
     "diff": ">=8.0.3",
@@ -46,7 +48,6 @@
     "zod": ">=4.1.8"
   },
   "devDependencies": {
-    "@types/node": ">=22.15.0",
     "prettier": ">=3.5.0",
     "typescript": ">=5.9.0"
   }

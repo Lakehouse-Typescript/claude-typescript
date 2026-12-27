@@ -88,3 +88,40 @@ test('SIGINT interrupts a streaming print request with a structured error', { ti
   assert.deepEqual(await closed, [130, null])
   assert.equal(JSON.parse(out).is_error, true)
 })
+
+test(
+  'an interrupted tool call gets one matching stream result before exit',
+  { timeout: 15000 },
+  async (t) => {
+    const { env, cwd } = await fixture(t, [[call('Bash', { command: 'sleep 30' }, 'waiting')]])
+    const child = spawn(
+      process.execPath,
+      [cli, '-p', '--allowedTools=Bash', '--output-format=stream-json', 'wait'],
+      { cwd, env },
+    )
+    t.after(() => {
+      if (child.exitCode === null) child.kill('SIGINT')
+    })
+    const closed = once(child, 'close')
+    let out = ''
+    let interrupted = false
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      out += chunk
+      if (!interrupted && out.includes('"type":"tool_use"')) {
+        interrupted = true
+        child.kill('SIGINT')
+      }
+    })
+    child.stdin.end()
+    assert.deepEqual(await closed, [130, null])
+    const events = out.trim().split('\n').map(JSON.parse)
+    assert.deepEqual(
+      events.map((event) => event.type),
+      ['system', 'tool_use', 'tool_result', 'result'],
+    )
+    assert.equal(events[2].id, 'waiting')
+    assert.equal(events[2].is_error, true)
+    assert.equal(events[3].is_error, true)
+    assert.equal(events[3].session_id, events[0].session_id)
+  },
+)

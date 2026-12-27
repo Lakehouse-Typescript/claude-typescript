@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { clip, maxOutput } from './output.js'
 
 export function runCommand(
   command: string,
@@ -18,12 +19,9 @@ export function runCommand(
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let text = '',
-      timedOut = false,
-      truncated = false
+      timedOut = false
     const append = (chunk: string) => {
-      const room = 48000 - text.length
-      text += chunk.slice(0, room)
-      if (chunk.length > room) truncated = true
+      text += chunk.slice(0, maxOutput - text.length)
     }
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', append)
     const kill = () => {
@@ -48,7 +46,7 @@ export function runCommand(
       signal?.removeEventListener('abort', kill)
       if (signal?.aborted) return reject(signal.reason)
       const status = timedOut ? `Timed out after ${timeout} ms` : `Exit ${code ?? reason}`
-      const result = `${status}\n${text}${truncated ? '\n[output truncated]' : ''}`
+      const result = clip(`${status}\n${text}`)
       if (code !== 0 || timedOut) reject(new Error(result))
       else resolve(result)
     })

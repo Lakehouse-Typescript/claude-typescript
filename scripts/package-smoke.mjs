@@ -15,6 +15,8 @@ try {
     'dist/index.js',
     'dist/index.d.ts',
     'dist/cli.js',
+    'dist/input.js',
+    'dist/permissions.d.ts',
     'README.md',
     'LICENSE',
     'FEATURES.md',
@@ -39,14 +41,19 @@ try {
   for (const bin of ['claude-ts', 'claude-typescript']) {
     const executable = join(dir, 'node_modules', '.bin', bin)
     assert.equal(run(executable, ['--version']).trim(), manifest.default.version)
-    assert.match(run(executable, ['--help']), /--permission-mode/)
+    const help = run(executable, ['--help'])
+    for (const option of ['--permission-mode', '--timeout-ms', '--require-read'])
+      assert.ok(help.includes(option))
   }
   writeFileSync(
     join(dir, 'check.ts'),
     `import {createSession, type Result, type Options} from 'claude-typescript'
-const options:Options={permissionMode:'plan',persist:false}
+const options:Options={
+  permissionMode:'plan', persist:false, timeoutMs:30000, requireRead:'package.json',
+  approve: (request, signal) => !signal.aborted && request.tool === 'Edit'
+}
 const session=await createSession(options)
-const send=(prompt:string):Promise<Result>=>session.send(prompt)
+const send=(prompt:string):Promise<Result>=>session.send(prompt,{timeoutMs:1000})
 if(typeof send!=='function'||!session.sessionId) throw Error('Invalid session')
 `,
   )
@@ -57,6 +64,7 @@ if(typeof send!=='function'||!session.sessionId) throw Error('Invalid session')
     '--target',
     'es2023',
     '--skipLibCheck',
+    'false',
     'check.ts',
   ])
   run(process.execPath, ['check.js'])

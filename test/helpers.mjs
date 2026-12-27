@@ -8,6 +8,46 @@ import { once } from 'node:events'
 
 export const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url))
 export const call = (name, input, id = 'tool_1') => ({ type: 'tool_use', name, input, id })
+
+export function localReply(reply) {
+  return (res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const send = (choices, usage) => {
+      const chunk = {
+        id: 'chat-local',
+        object: 'chat.completion.chunk',
+        created: 123,
+        model: 'local',
+        choices,
+        usage,
+      }
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+    }
+    const delta = (value, finish_reason = null) => send([{ index: 0, delta: value, finish_reason }])
+    if (typeof reply === 'string') {
+      delta({ role: 'assistant', content: reply })
+      delta({}, 'stop')
+    } else {
+      const args = JSON.stringify(reply.input)
+      delta({
+        role: 'assistant',
+        tool_calls: [
+          {
+            index: 0,
+            type: 'function',
+            id: reply.id,
+            function: { name: reply.name, arguments: args.slice(0, 4) },
+          },
+        ],
+      })
+      delta({ tool_calls: [{ index: 0, function: { arguments: args.slice(4) } }] })
+      delta({}, 'tool_calls')
+    }
+    send([], { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 })
+    res.end('data: [DONE]\n\n')
+  }
+}
+
 export function respond(res, blocks, stop) {
   res.writeHead(200, { 'content-type': 'text/event-stream' })
   const send = (type, data = {}) =>

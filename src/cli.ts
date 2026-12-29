@@ -10,7 +10,7 @@ import type { Options, Session, QueryEvent, Approval } from './index.js'
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const help = `claude-ts ${version}   ·   coding with Claude in your terminal
 
-Usage
+Usage:
   claude-ts [options] [prompt]
   claude-ts -p "Explain the parser"
   git diff | claude-ts -p "Review this change"
@@ -50,6 +50,9 @@ Bash runs with your operating system permissions. Use it only in trusted project
 
   -h, --help                      Show help
   -v, --version                   Show version
+
+Example:
+  claude-ts -p "Summarize the README"
 
 Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN to connect.`
 const string = { type: 'string' } as const
@@ -113,7 +116,9 @@ let active: AbortController | undefined
 const stop = () => active?.abort(new Error('Interrupted'))
 function failure(error: unknown, session?: Session) {
   const result = message(error)
-  if (format === 'text') stderr.write(`Error: ${clean(result)}\n`)
+  if (format === 'text' && error instanceof Error && 'code' in error && error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION')
+    stderr.write(`Error: ${clean(result.split('. To specify a positional argument')[0]!)}\nRun claude-ts --help for usage.\n`)
+  else if (format === 'text') stderr.write(`Error: ${clean(result)}\n`)
   else
     json({
       type: 'result',

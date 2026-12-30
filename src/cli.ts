@@ -8,13 +8,16 @@ import { modes, toolNames, type PermissionMode, type ToolName } from './permissi
 import type { Options, Session, QueryEvent, Approval } from './index.js'
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
-const help = `claude-ts ${version}   ·   coding with Claude in your terminal
+const invokedName = process.argv[1]?.split(/[\\/]/).pop()
+const cliName = invokedName === 'claude-typescript' ? invokedName : 'claude-ts'
+
+const help = `${cliName} ${version}   ·   coding with Claude in your terminal
 
 Usage:
-  claude-ts [options] [prompt]
-  claude-ts -p "Explain the parser"
-  git diff | claude-ts -p "Review this change"
-  claude-ts --sessions
+  ${cliName} [options] [prompt]
+  ${cliName} -p "Explain the parser"
+  git diff | ${cliName} -p "Review this change"
+  ${cliName} --sessions
 
 Conversation
   -p, --print                     Run once and exit
@@ -52,7 +55,7 @@ Bash runs with your operating system permissions. Use it only in trusted project
   -v, --version                   Show version
 
 Example:
-  claude-ts -p "Summarize the README"
+  ${cliName} -p "Summarize the README"
 
 Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN to connect.`
 const string = { type: 'string' } as const
@@ -116,10 +119,11 @@ let active: AbortController | undefined
 const stop = () => active?.abort(new Error('Interrupted'))
 function failure(error: unknown, session?: Session) {
   const result = message(error)
-  if (format === 'text' && error instanceof Error && 'code' in error && error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION')
-    stderr.write(`Error: ${clean(result.split('. To specify a positional argument')[0]!)}\nRun claude-ts --help for usage.\n`)
-  else if (format === 'text') stderr.write(`Error: ${clean(result)}\n`)
-  else
+  if (format === 'text' && error instanceof Error && 'code' in error && error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+    stderr.write(`Error: ${clean(result.split('. To specify a positional argument')[0]!)}\nRun ${cliName} --help for usage.\n`)
+  } else if (format === 'text') {
+    stderr.write(`Error: ${clean(result)}\n`)
+  } else {
     json({
       type: 'result',
       subtype: 'error',
@@ -128,6 +132,7 @@ function failure(error: unknown, session?: Session) {
       session_id: session?.sessionId,
       model: session?.model,
     })
+  }
   process.exitCode = active?.signal.aborted ? 130 : 1
 }
 

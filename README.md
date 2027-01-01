@@ -2,7 +2,7 @@
 
 Search a codebase, review a patch or pick up a conversation where you left off. The independent CLI and TypeScript library work with Claude through the Anthropic Messages API and with local models through Ollama.
 
-Node.js 22.15+ · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/claude-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/claude-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/claude-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/claude-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -34,3 +34,15 @@ The provider receives your prompts, project instructions and tool results. Use `
 The `claude-ts` command accepts `--help` and `--version` before you connect to a provider. For a first review, use the read-only settings in [Review permissions](#review-permissions).
 
 [Permissions](GUIDE.md#permissions) · [Terminal and API guide](GUIDE.md) · [Review script](examples/review.mjs) · [Development](GUIDE.md#development)
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `claude-ts` CLI.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+"$app/node_modules/.bin/claude-ts" --version
+```

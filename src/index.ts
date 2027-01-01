@@ -342,8 +342,10 @@ export async function createSession(options: Options = {}) {
   return { sessionId, model, cwd: workspace.root, send, contextInfo, compact }
 }
 
+export type QueryOptions = Options & TurnOptions
+
 export type Session = Awaited<ReturnType<typeof createSession>>
 
-export async function query(prompt: string, options: Options & TurnOptions = {}) {
+export async function query(prompt: string, options: QueryOptions = {}) {
   return (await createSession(options)).send(prompt, options)
 }

@@ -20,6 +20,11 @@ Usage:
   ${cliName} --sessions
 
 Conversation
+      --review-repo [paths...]    Review tracked JS/TS files and Markdown in the selected paths
+      --dry-run                   Preview review files and batches without provider calls
+      --review-context <file>     Include a contract or caller in every review batch (repeatable)
+      --review-jobs <n>           Concurrent review batches (1 to 8, default 1)
+      --review <files...>          Review named files in resumable read-only batches
   -p, --print                     Run once and exit
   -c, --continue                  Continue the latest session in this directory
   -r, --resume <uuid>             Resume a saved session
@@ -65,6 +70,11 @@ function parse() {
   return parseArgs({
     allowPositionals: true,
     options: {
+      review: boolean,
+      'review-repo': boolean,
+      'dry-run': boolean,
+      'review-jobs': string,
+      'review-context': list,
       print: { ...boolean, short: 'p' },
       version: { ...boolean, short: 'v' },
       help: { ...boolean, short: 'h' },
@@ -119,8 +129,15 @@ let active: AbortController | undefined
 const stop = () => active?.abort(new Error('Interrupted'))
 function failure(error: unknown, session?: Session) {
   const result = message(error)
-  if (format === 'text' && error instanceof Error && 'code' in error && error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
-    stderr.write(`Error: ${clean(result.split('. To specify a positional argument')[0]!)}\nRun ${cliName} --help for usage.\n`)
+  if (
+    format === 'text' &&
+    error instanceof Error &&
+    'code' in error &&
+    error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION'
+  ) {
+    stderr.write(
+      `Error: ${clean(result.split('. To specify a positional argument')[0]!)}\nRun ${cliName} --help for usage.\n`,
+    )
   } else if (format === 'text') {
     stderr.write(`Error: ${clean(result)}\n`)
   } else {
@@ -270,6 +287,13 @@ async function interactive(options: Options, prompt: string) {
         const result = await session.send(line, { signal: active.signal, onEvent })
         newline()
         if (result.is_error) console.log(clean(result.result.split('\n').at(-1)!))
+        if (result.truncated) {
+          console.log(
+            'Output limit reached. This turn was discarded. For a resumable review, exit and run ' +
+              cliName +
+              ' --review <files...>.',
+          )
+        }
         console.log(
           dim(
             `${result.num_turns} calls · ${result.usage.input_tokens} in · ${result.usage.output_tokens} out`,
@@ -339,6 +363,49 @@ async function main() {
     tools: names(v.tools),
     allowedTools: names(v.allowedTools, v['allowed-tools']),
     disallowedTools: names(v.disallowedTools, v['disallowed-tools']),
+  }
+  if (v.review && v['review-repo']) throw new Error('Choose one review mode')
+  if (
+    !v.review &&
+    !v['review-repo'] &&
+    (v['dry-run'] || v['review-context'] || v['review-jobs'] !== undefined)
+  )
+    throw new Error('Choose --review or --review-repo')
+  if (v.review || v['review-repo']) {
+    const allowed = new Set([
+      'review',
+      'review-repo',
+      'dry-run',
+      'review-jobs',
+      'review-context',
+      'model',
+      'cwd',
+      'max-output-tokens',
+      'timeout-ms',
+      'append-system-prompt',
+      'max-turns',
+    ])
+    for (const flag of Object.keys(v)) {
+      if (!allowed.has(flag)) {
+        throw new Error('Unsupported with --review: --' + flag)
+      }
+    }
+    const { reviewFiles } = await import('./review.js')
+    active = new AbortController()
+    process.on('SIGINT', stop)
+    return reviewFiles(
+      positionals,
+      options,
+      active.signal,
+      (line) => console.error(clean(line)),
+      (text) => console.log(clean(text)),
+      {
+        context: v['review-context'] ?? [],
+        repo: !!v['review-repo'],
+        dry: !!v['dry-run'],
+        jobs: Number(v['review-jobs'] ?? 1),
+      },
+    )
   }
   if (v.sessions) return sessions(options)
   const prompt = positionals.join(' ')

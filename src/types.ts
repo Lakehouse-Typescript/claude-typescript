@@ -5,6 +5,7 @@ export interface Result {
   subtype: 'success' | 'error_max_turns' | 'error_incomplete'
   session_id: string
   is_error: boolean
+  truncated?: boolean
   result: string
   structured_output?: unknown
   model: string

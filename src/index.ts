@@ -303,6 +303,7 @@ export async function createSession(options: Options = {}) {
         session_id: sessionId,
         model,
         is_error: !success,
+        ...(last.finishReason === 'length' ? { truncated: true } : {}),
         result: failure ?? last.text,
         ...(success && outputFormat ? { structured_output: await output.output } : {}),
         duration_ms: Date.now() - started,

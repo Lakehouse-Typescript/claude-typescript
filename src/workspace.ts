@@ -159,6 +159,15 @@ export class Workspace {
     return { path, rel }
   }
 
+  async snapshot(name: string) {
+    const { path, rel } = await this.resolvePath(name)
+    const file = await readText(path)
+    if (!file) {
+      throw new Error('Missing review file: ' + rel)
+    }
+    return { name: rel, text: file.text }
+  }
+
   forgetReads() {
     this.seen.clear()
     this.readThisTurn.clear()

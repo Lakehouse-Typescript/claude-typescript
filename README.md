@@ -72,6 +72,8 @@ npm --prefix "$app" install "$app"/*.tgz
 
 ## Review a repository
 
+The npm release `0.1.0` lacks `--review-repo`. Run `claude-ts --help` to check your installed CLI. If the flag is missing, build this checkout with `npm ci && npm run build` and use `node dist/cli.js --review-repo --dry-run src test` from its root.
+
 From a Git checkout, preview the selected files and batch count locally. Run the second command to send those working-tree versions to the selected provider.
 
 ```sh

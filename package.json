@@ -1,6 +1,6 @@
 {
   "name": "claude-typescript",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A TypeScript coding assistant for the terminal and Node.js using Claude's Messages API.",
   "keywords": [
     "claude",

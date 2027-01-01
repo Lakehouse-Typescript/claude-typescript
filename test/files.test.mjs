@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { chmod, link, mkdir, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, link, mkdir, readFile, readdir, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { Workspace, replaceText } from '../dist/workspace.js'
 import { runCommand } from '../dist/command.js'
 import { fixture } from './helpers.mjs'
@@ -225,4 +225,27 @@ test('Bash reports stderr, nonzero status, output limits, timeout and cancellati
   assert.equal(output.length, 48000)
   await assert.rejects(runCommand('sleep 8', cwd, 50), /Timed out/)
   await assert.rejects(runCommand('sleep 8', cwd, 5000, AbortSignal.timeout(50)), { name: 'TimeoutError' })
+})
+
+test('recreating a removed file requires a fresh check for absence', async (t) => {
+  const { cwd } = await fixture(t)
+  const workspace = await Workspace.open(cwd)
+  const file = join(cwd, 'notes.txt')
+  await writeFile(file, 'original')
+  const target = await workspace.requireRead('notes.txt')
+  await workspace.read('notes.txt')
+  await unlink(file)
+  const recreate = () =>
+    workspace.change(
+      'notes.txt',
+      () => 'replacement',
+      async () => {},
+      undefined,
+      true,
+    )
+  await assert.rejects(recreate(), /removed after reading/)
+  await assert.rejects(workspace.read('notes.txt'), /does not exist/)
+  assert.equal(target.satisfied(), false)
+  await recreate()
+  assert.equal(await readFile(file, 'utf8'), 'replacement')
 })

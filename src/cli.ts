@@ -56,8 +56,8 @@ Tools   ${toolNames.join(', ')}
 Default permissions ask before writes and commands. Print mode declines prompts.
 Bash runs with your operating system permissions. Use it only in trusted projects.
 
-  -h, --help                      Show help
-  -v, --version                   Show version
+  -h, --help                      Show this help
+  -v, --version                   Print the installed version
 
 Example:
   ${cliName} -p "Summarize the README"

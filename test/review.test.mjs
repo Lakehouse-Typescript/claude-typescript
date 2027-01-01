@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFile, readFile, stat } from 'node:fs/promises'
+import { writeFile, readFile, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fixture, respond } from './helpers.mjs'
 
@@ -125,4 +125,100 @@ test('shared contracts reach every batch and invalidate stale reviews', async (t
   await writeFile(contract, 'x'.repeat(30001))
   assert.equal((await run(args)).code, 1)
   assert.equal(requests.length, 4)
+})
+
+test('repository discovery skips local deletions and rejects partial path matches before sending', async (t) => {
+  const { cwd, run, requests } = await fixture(t, [['done']])
+  execFileSync('git', ['init', '-q'], { cwd })
+  for (const name of ['keep.ts', 'gone.ts', 'data.json']) await writeFile(join(cwd, name), '{}')
+  execFileSync('git', ['add', '.'], { cwd })
+  await unlink(join(cwd, 'gone.ts'))
+  const preview = await run(['--review-repo', '--dry-run'])
+  assert.equal(preview.code, 0, preview.err)
+  const scope = JSON.parse(preview.out)
+  assert.deepEqual(scope.skipped, ['gone.ts'])
+  assert.deepEqual(scope.batches[0].files, ['keep.ts'])
+  for (const path of ['missing', 'data.json']) {
+    const bad = await run(['--review-repo', 'keep.ts', path])
+    assert.equal(bad.code, 1)
+    assert.ok(bad.err.includes(path))
+  }
+  assert.equal((await run(['--review', 'gone.ts'])).code, 1)
+  assert.equal(requests.length, 0)
+  const result = await run(['--review-repo', 'keep.ts', 'gone.ts'])
+  assert.equal(result.code, 0, result.err)
+  assert.match(
+    await readFile(result.err.match(/Complete: (.+)/)[1], 'utf8'),
+    /Skipped deleted files: gone.ts/,
+  )
+})
+
+test('an unsplittable response preserves completed work in later batches across runs', async (t) => {
+  const { cwd, run, requests } = await fixture(t, [
+    (res) => respond(res, ['partial'], 'max_tokens'),
+    ['second finding'],
+  ])
+  for (const name of ['a.ts', 'b.ts']) await writeFile(join(cwd, name), 'x'.repeat(50000))
+  for (let i = 0; i < 2; i++) {
+    const result = await run(['--review', 'a.ts', 'b.ts'])
+    assert.equal(result.code, 1)
+    assert.match(result.err, /Failed batches: 1/)
+    assert.doesNotMatch(result.err, /Complete:/)
+    assert.match(result.out, /second finding/)
+    assert.equal(requests.length, 2)
+  }
+})
+
+test('a failed split still reviews its sibling with full shared context and resumes in order', async (t) => {
+  const { cwd, run, requests } = await fixture(t, [
+    (res) => respond(res, ['partial'], 'max_tokens'),
+    (res) => respond(res, [], 'refusal'),
+    ['right'],
+    ['left'],
+  ])
+  await writeFile(join(cwd, 'contract.ts'), 'FIRST\nsecond\nthird\nLAST')
+  const args = ['--review', '--review-context', 'contract.ts', 'contract.ts']
+  const first = await run(args)
+  assert.equal(first.code, 1)
+  assert.match(first.err, /Failed batches: 1a/)
+  assert.match(first.out, /right/)
+  const next = await run(args)
+  assert.equal(next.code, 0, next.err)
+  assert.equal(requests.length, 4)
+  const report = await readFile(next.err.match(/Complete: (.+)/)[1], 'utf8')
+  assert.match(report, /left[\s\S]*right/)
+  for (const request of requests.slice(1)) {
+    const parts = JSON.parse(request.body.messages[0].content[0].text)
+    assert.match(parts.find((p) => p.contextOnly).body, /FIRST[\s\S]*LAST/)
+  }
+})
+
+test('review provider retries share the request budget across concurrent batches', async (t) => {
+  const busy = (res) =>
+    res
+      .writeHead(503, { 'content-type': 'application/json', 'retry-after': '0.01' })
+      .end(JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'retry' } }))
+  const { cwd, run, requests } = await fixture(t, [busy, ['ok'], ['unexpected']])
+  for (const name of ['a.ts', 'b.ts']) await writeFile(join(cwd, name), 'x'.repeat(50000))
+  const result = await run(['--review', '--review-jobs', '2', '--max-turns', '2', 'a.ts', 'b.ts'])
+  assert.equal(result.code, 1)
+  assert.match(result.err, /call limit reached/)
+  assert.match(result.err, /This run · 2 calls/)
+  assert.equal(requests.length, 2)
+  const single = await fixture(t, [busy, ['recovered']])
+  await writeFile(join(single.cwd, 'one.ts'), 'one')
+  const success = await single.run(['--review', '--max-turns', '2', 'one.ts'])
+  assert.equal(success.code, 0, success.err)
+  assert.equal(single.requests.length, 2)
+  assert.match(success.err, /This run · 2 calls/)
+})
+
+test('a batch timeout leaves the next independent batch runnable', async (t) => {
+  const { cwd, run, requests } = await fixture(t, [() => {}, ['second finding']])
+  for (const name of ['a.ts', 'b.ts']) await writeFile(join(cwd, name), 'x'.repeat(50000))
+  const result = await run(['--review', '--timeout-ms', '1500', 'a.ts', 'b.ts'])
+  assert.equal(result.code, 1)
+  assert.equal(requests.length, 2)
+  assert.match(result.err, /Failed batches: 1/)
+  assert.match(result.out, /second finding/)
 })

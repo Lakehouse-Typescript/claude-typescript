@@ -6,7 +6,7 @@ Node.js 22.15+ · [Quick start](#quick-start) · [Install from source](#install-
 
 ## Quick start
 
-Build the CLI at the repository root, then check the available options and package version. These commands run locally.
+Start with a local check of the CLI options and package version. Run these commands from the repository root before choosing a model.
 
 ```sh
 npm ci
@@ -49,7 +49,18 @@ The `claude-ts` command accepts `--help` and `--version` before you connect to a
 
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `claude-ts` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `claude-ts`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `claude-ts` from that project.
 
 ```sh
 npm install
@@ -68,8 +79,10 @@ claude-ts --review-repo --dry-run src test
 claude-ts --review-repo --model opus --review-jobs 3 --max-turns 100 src test
 ```
 
-Omit the paths to select tracked JavaScript, TypeScript and Markdown throughout the checkout. Discovery skips hidden paths, node_modules, dist, build, coverage and vendor. Use explicit file names with `--review` for other formats. Review the preview for sensitive content before sending.
+Omit the paths to select tracked JavaScript, TypeScript and Markdown throughout the checkout. Discovery skips hidden paths, node_modules, dist, build, coverage and vendor. Use explicit file names with `--review` for other formats. The preview lists deleted working-tree files under `skipped`. Each supplied path must match an eligible tracked file. Check the preview for sensitive content before sending.
 
-Each run defaults to one concurrent request and a 20-call limit. Choose 1 to 8 concurrent batches with `--review-jobs`. Repeat the same review to resume after reaching the limit. The terminal reports token usage for this run and the number of reused batches. The final report follows batch order and links to a file list in `scope.json`. Batches share no conversation history. Verify cross-file findings against the caller and the documented behavior.
+Each run defaults to one concurrent request and a 20-call limit. Every provider request, including an automatic retry, counts toward the shared limit. Choose 1 to 8 concurrent batches with `--review-jobs`. Repeat the same review to resume after reaching the limit. The terminal reports token usage for this run and the number of reused batches. The final report follows batch order and links to a file list in `scope.json`. Each batch starts with a fresh conversation. Verify cross-file findings against the caller and the documented behavior.
+
+If one batch times out or returns an incomplete answer, the CLI continues independent batches within the remaining budget. It lists failed batch IDs and exits with status 1. Repeat the command to reuse completed work. If a section is too large to split further, increasing `--max-output-tokens` starts a fresh review with a separate cache.
 
 To check findings against a shared contract, add `--review-context GUIDE.md` or name a caller that defines the public behavior. Repeat the flag for multiple files. The combined context limit is 30,000 numbered characters. Each batch sends these files as supporting evidence, so include their repeated input in your budget. The preview lists the context for each batch.

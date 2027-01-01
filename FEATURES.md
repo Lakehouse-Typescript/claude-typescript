@@ -1,5 +1,9 @@
 # Compatibility and limits
 
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Guide](GUIDE.md)
+
+[CLI](#cli) · [Provider selection](#provider-selection) · [Tools](#tools) · [Automation](#automation)
+
 This project implements a local subset of the [Claude Code CLI](https://code.claude.com/docs/en/cli-reference). The package has its own terminal UI, transcript format, and event schema. The supported surface is listed below.
 
 ## CLI

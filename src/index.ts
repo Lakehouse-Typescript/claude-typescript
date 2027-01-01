@@ -41,6 +41,8 @@ export interface Options extends Permissions {
   authToken?: string
   baseURL?: string
   ollamaHost?: string
+  /** Transport for the built-in providers, including retries. */
+  fetch?: typeof fetch
   requireTool?: ToolName
   requireRead?: string
   maxTurns?: number
@@ -75,6 +77,7 @@ function provider(options: Options, model: string) {
       throw new Error('Choose a loopback address for Ollama')
     return createOpenAICompatible({
       name: 'ollama',
+      fetch: options.fetch,
       baseURL: url.origin + '/v1',
       includeUsage: true,
       supportsStructuredOutputs: true,
@@ -114,7 +117,7 @@ function provider(options: Options, model: string) {
     baseURL = url.href.replace(/\/+$/, '')
     if (!baseURL.endsWith('/v1')) baseURL += '/v1'
   }
-  return createAnthropic({ apiKey, authToken, baseURL })(model)
+  return createAnthropic({ apiKey, authToken, baseURL, fetch: options.fetch })(model)
 }
 
 function structuredOutput(schema: Record<string, unknown>) {

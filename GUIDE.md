@@ -1,6 +1,8 @@
 # Claude terminal and TypeScript guide
 
-[Quick start](README.md) · [Permissions](#permissions) · [Scripting](#terminal-and-scripts) · [TypeScript](#typescript) · [Development](#development)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md)
+
+[Permissions](#permissions) · [Scripting](#terminal-and-scripts) · [TypeScript](#typescript) · [Development](#development)
 
 ## Run with Ollama
 

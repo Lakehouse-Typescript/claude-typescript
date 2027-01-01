@@ -199,7 +199,11 @@ export class Workspace {
   async read(name: string, offset = 1, limit = 2000) {
     const { path } = await this.resolvePath(name)
     const file = await readText(path)
-    if (!file) throw new Error('File does not exist')
+    if (!file) {
+      this.seen.delete(path)
+      this.readThisTurn.delete(path)
+      throw new Error('File does not exist')
+    }
     const { start, end, output } = readPage(file.text, offset, limit)
     const hash = digest(file.text)
     const previous = this.seen.get(path)

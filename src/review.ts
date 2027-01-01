@@ -3,7 +3,7 @@ import { promisify } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { query, type Options } from './index.js'
 import { Workspace, isMissing } from './workspace.js'
 
@@ -35,23 +35,26 @@ function parts(name: string, text: string) {
 }
 
 async function tracked(workspace: Workspace, paths: string[]) {
-  const { stdout } = await promisify(execFile)(
-    'git',
-    ['--literal-pathspecs', 'ls-files', '-z', '--cached', '--', ...paths],
-    { cwd: workspace.root, maxBuffer: 16000000 },
-  )
-  const names = stdout
-    .split('\0')
-    .filter(
-      (name) =>
-        /\.(?:[cm]?[jt]sx?|md)$/i.test(name) &&
-        !name
-          .split('/')
-          .some(
-            (part) =>
-              part.startsWith('.') || ['node_modules', 'dist', 'build', 'coverage', 'vendor'].includes(part),
-          ),
+  async function list(flag: string) {
+    const { stdout } = await promisify(execFile)(
+      'git',
+      ['--literal-pathspecs', 'ls-files', '-z', flag, '--', ...paths],
+      { cwd: workspace.root, maxBuffer: 16000000 },
     )
+    return stdout.split('\0').filter(Boolean)
+  }
+  const [trackedFiles, deletedFiles] = await Promise.all([list('--cached'), list('--deleted')])
+  const deleted = new Set(deletedFiles)
+  const names = trackedFiles.filter(
+    (name) =>
+      /\.(?:[cm]?[jt]sx?|md)$/i.test(name) &&
+      !name
+        .split('/')
+        .some(
+          (part) =>
+            part.startsWith('.') || ['node_modules', 'dist', 'build', 'coverage', 'vendor'].includes(part),
+        ),
+  )
   // Keep implementations and matching tests close even across sibling trees.
   const key = (name: string) =>
     name
@@ -59,7 +62,15 @@ async function tracked(workspace: Workspace, paths: string[]) {
       .pop()!
       .replace(/\.(test|spec)\./, '.')
       .replace(/\.[^.]+$/, '')
-  return names.sort((a, b) => key(a).localeCompare(key(b)) || a.localeCompare(b))
+  const selected = names.filter((name) => !deleted.has(name))
+  const skipped = names.filter((name) => deleted.has(name))
+  for (const path of paths) {
+    const prefix = relative(workspace.root, resolve(workspace.root, path)).split(sep).join('/')
+    if (!names.some((name) => !prefix || name === prefix || name.startsWith(prefix + '/'))) {
+      throw new Error('No tracked source or Markdown files matched: ' + path)
+    }
+  }
+  return { files: selected.sort((a, b) => key(a).localeCompare(key(b)) || a.localeCompare(b)), skipped }
 }
 
 async function batches(workspace: Workspace, files: string[]) {
@@ -124,7 +135,13 @@ export async function reviewFiles(
 ) {
   const workspace = await Workspace.open(options.cwd ?? process.cwd())
   if (!Number.isSafeInteger(jobs) || jobs < 1 || jobs > 8) throw new Error('Choose 1 to 8 review jobs')
-  if (repo) files = await tracked(workspace, files)
+  let skipped: string[] = []
+  if (repo) {
+    const selection = await tracked(workspace, files)
+    files = selection.files
+    skipped = selection.skipped
+    for (const name of skipped) progress('Skipping deleted file: ' + name)
+  }
   if (repo && !files.length) throw new Error('No tracked source or Markdown files matched')
   const shared: Part[] = []
   for (const path of new Set(context)) {
@@ -134,7 +151,8 @@ export async function reviewFiles(
       throw new Error('Review context exceeds 30,000 numbered characters')
   }
   const groups = await batches(workspace, files)
-  const extra = (group: Part[]) => shared.filter((p) => !group.some((item) => item.name === p.name))
+  const extra = (group: Part[]) =>
+    shared.filter((p) => !group.some((item) => item.name === p.name && item.body === p.body))
   const scope = groups.map((group, index) => ({
     batch: index + 1,
     context: extra(group).map((p) => p.name),
@@ -150,7 +168,7 @@ export async function reviewFiles(
   }
   progress(count + ' files · ' + groups.length + ' batches · ' + budget + ' call limit · ' + model)
   if (dry) {
-    print(JSON.stringify({ model, files: count, batches: scope, callLimit: budget, jobs }, null, 2))
+    print(JSON.stringify({ model, files: count, batches: scope, skipped, callLimit: budget, jobs }, null, 2))
     return
   }
   const key = createHash('sha256')
@@ -165,6 +183,9 @@ export async function reviewFiles(
         maxOutputTokens,
         shared,
         groups,
+        ...(shared.some((p) => groups.some((group) => group.some((item) => item.name === p.name)))
+          ? ['full-split-context']
+          : []),
       ]),
     )
     .digest('hex')
@@ -176,7 +197,15 @@ export async function reviewFiles(
     input = 0,
     output = 0,
     reused = 0
-  async function review(group: Part[], id: string, depth = 0): Promise<string> {
+  const failures: string[] = []
+  function incomplete(id: string, reason: string) {
+    const message = 'Batch ' + id + ': ' + reason
+    progress(message)
+    failures.push(id)
+    return undefined
+  }
+  const exhausted = new Error('Review call limit reached. Repeat the command to resume.')
+  async function review(group: Part[], id: string, depth = 0): Promise<string | undefined> {
     signal.throwIfAborted()
     const file = join(dir, id + '.md')
     const previous = await cached(file)
@@ -189,10 +218,8 @@ export async function reviewFiles(
     const title = '## Batch ' + id + '\n\n' + group.map((item) => item.name).join(', ') + '\n\n'
     const partial = file + '.partial'
     if (!(await cached(partial))) {
-      if (calls >= budget) {
-        throw new Error('Review call limit reached. Repeat the command to resume.')
-      }
-      calls++
+      if (calls >= budget) throw exhausted
+      let denied = false
       progress('Reviewing ' + id + ' (' + group.length + ' file sections)')
       const started = Date.now()
       const timer = setInterval(
@@ -204,6 +231,15 @@ export async function reviewFiles(
         JSON.stringify([...group, ...extra(group).map((p) => ({ ...p, contextOnly: true }))]),
         {
           ...options,
+          fetch: (url, init) => {
+            signal.throwIfAborted()
+            if (calls >= budget) {
+              denied = true
+              throw exhausted
+            }
+            calls++
+            return (options.fetch ?? fetch)(url, init)
+          },
           model,
           signal,
           systemPrompt: instructions,
@@ -213,7 +249,15 @@ export async function reviewFiles(
           maxTurns: 1,
           maxOutputTokens,
         },
-      ).finally(() => clearInterval(timer))
+      )
+        .catch((error: unknown) => {
+          signal.throwIfAborted()
+          if (denied) throw exhausted
+          if (error instanceof Error && error.name === 'TimeoutError') return incomplete(id, error.message)
+          throw error
+        })
+        .finally(() => clearInterval(timer))
+      if (!response) return undefined
       progress(
         id +
           ' · ' +
@@ -231,12 +275,12 @@ export async function reviewFiles(
         return report
       }
       if (!response.truncated) {
-        throw new Error(response.result)
+        return incomplete(id, response.result)
       }
       await save(partial, report)
     }
     if (depth >= 4) {
-      throw new Error('Incomplete review saved at ' + partial + '. Increase --max-output-tokens.')
+      return incomplete(id, 'Incomplete review saved at ' + partial + '. Increase --max-output-tokens.')
     }
     let pieces = group
     if (group.length === 1) {
@@ -245,7 +289,7 @@ export async function reviewFiles(
       const boundary = body.indexOf('\n', middle)
       const cut = (boundary === body.length - 1 ? body.lastIndexOf('\n', middle - 1) : boundary) + 1
       if (!cut || cut === body.length) {
-        throw new Error('Incomplete review saved at ' + partial + '. Increase --max-output-tokens.')
+        return incomplete(id, 'Incomplete review saved at ' + partial + '. Increase --max-output-tokens.')
       }
       pieces = [
         { name, body: body.slice(0, cut) },
@@ -256,10 +300,11 @@ export async function reviewFiles(
     progress('Splitting truncated batch ' + id)
     const left = await review(pieces.slice(0, mid), id + 'a', depth + 1)
     const right = await review(pieces.slice(mid), id + 'b', depth + 1)
+    if (!left || !right) return undefined
     await save(file, left + '\n' + right)
     return left + '\n' + right
   }
-  const reports: string[] = []
+  const reports: (string | undefined)[] = []
   let next = 0
   let failure: unknown
   async function worker() {
@@ -284,8 +329,9 @@ export async function reviewFiles(
       output +
       ' output tokens',
   )
-  if (failure) throw failure
   signal.throwIfAborted()
+  if (failure) throw failure
+  if (failures.length) throw new Error('Incomplete review. Failed batches: ' + failures.join(', '))
   const path = join(dir, 'review.md')
   await save(
     path,
@@ -294,6 +340,7 @@ export async function reviewFiles(
       ' files across ' +
       groups.length +
       ' independent batches. [File list](scope.json)\n\n' +
+      (skipped.length ? 'Skipped deleted files: ' + skipped.join(', ') + '\n\n' : '') +
       reports.join('\n'),
   )
   progress('Complete: ' + path)

@@ -47,7 +47,7 @@ Edits compare a content fingerprint with the last read, recheck the file after a
 
 ## Automation
 
-`json` returns one result including `session_id`, `result`, `is_error`, `subtype`, `num_turns`, `usage`, and `permission_denials` on completed turns. Check denials independently of response success. A model may explain a declined operation. The CLI exits 0 for a complete answer, 1 for an error or an incomplete response, and 130 for an interrupted print request.
+`json` returns one result including `session_id`, `result`, `is_error`, `subtype`, `num_turns`, `usage`, and `permission_denials` on completed turns. Check denials independently of response success. A model may explain a declined operation. The CLI exits 0 for a complete answer, 1 for an error or a partial response, and 130 for an interrupted print request.
 
 `stream-json` writes one JSON object per line. Each turn starts with `system`, includes `text` deltas and paired `tool_use` / `tool_result` events by ID, and ends in `result`. An interrupted call with an outstanding result gets a matching error event. Startup and provider failures emit an error result with the session ID and model when available.
 
@@ -61,6 +61,6 @@ printf '%s\n' '{"type":"user","message":{"role":"user","content":"List entry poi
 
 Once the serialized message history exceeds 384,000 bytes, the provider request keeps recent tool pairs from the last six messages and the conversation text. The saved history retains the original messages. `session.compact()` and `/compact` clear prior tool calls and results from the working context and reset file read tracking.
 
-Completed prompts and turn-limit stops save a transcript by default. Read tracking advances with the conversation. After cancellation or an incomplete answer, the next prompt starts from the last committed turn. Approved edits already applied stay on disk.
+Completed prompts and turn-limit stops save a transcript by default. Read tracking advances with the conversation. After cancellation or a partial answer, the next prompt starts from the last committed turn. Approved edits already applied stay on disk.
 
 A session belongs to its canonical working directory. Send one prompt at a time per session. On conflicting saves, the newest stored revision stays intact. Use `--fork-session` to work from a separate copy. Listing and continuation select valid transcripts, and explicit resume identifies a damaged transcript by ID.

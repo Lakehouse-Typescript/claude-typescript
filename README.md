@@ -1,4 +1,4 @@
-# Claude TypeScript
+# Claude TypeScript - Review code and Git diffs from the terminal
 
 Search a codebase, review a patch or pick up a conversation where you left off. The independent CLI and TypeScript library work with Claude through the Anthropic Messages API and with local models through Ollama.
 
